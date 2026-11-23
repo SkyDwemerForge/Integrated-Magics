@@ -368,8 +368,9 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 - **The rebuild**: `FontLoader::RebuildIfNeeded`, through `HudController::PrepareFonts`, runs in the Present thunk after `SetCurrentContext` and before `ImGui_ImplDX11_NewFrame`. It rebuilds once the wanted size has been stable for 0.25 s, then `ImGui_ImplDX11_InvalidateDeviceObjects` makes the next `NewFrame` upload the atlas. The atlas must never change between `NewFrame` and `Render`.
   - **No file I/O after init**: the font file is read once by `LoadFontsFromConfig`, and every build adds fonts from that buffer (`FontDataOwnedByAtlas = false`).
   - **The size guard**: an atlas side above 16384, or a failed `Build()`, rebuilds the base font alone and warns. The same size is not retried until it changes.
-- **Drawing**: every measurement or draw of a spell name runs inside `ImGui::PushFont(FontLoader::SpellNameFont())` / `PopFont()` (`nullptr` = the default font): `DrawSpellLabel`, the HUD reserve in `SlotDrawer`, the popup reserve in `PopupDrawer`. Nothing else uses the name font.
-- **No window clip**: `DrawSpellLabel` draws inside `PushClipRectFullScreen`, because the reserve is 2 lines (1.6 in the popup) and a wrapped name can need more.
+- **Drawing**: every measurement or draw of a spell name runs inside `ImGui::PushFont(FontLoader::SpellNameFont())` / `PopFont()` (`nullptr` = the default font): `DrawSpellLabel` and the popup reserve in `PopupDrawer`. Nothing else uses the name font.
+- **No window clip**: `DrawSpellLabel` draws inside `PushClipRectFullScreen`, because the HUD window has no room for names and the popup reserve is 1.6 lines, while a wrapped name can need more.
+- **The HUD anchor ignores the names**: `SlotDrawer::Draw` places and sizes the HUD window from the slot layout's half size plus `scalePad`, with no name reserve. No name setting (shown, position, padding, size) moves the slots, and a name may run past the screen edge (research R10, FR-014). Do not add the name room back into `stableHalf`.
 - **Logs**: `[HUD] FontLoader: atlas built (base=<px> px, names=<px> px|none, scale=<s>) <w>x<h> in <ms> ms` (debug), and the warnings `spell name font too large (<w>x<h>)` / `atlas build failed (names=<px> px)`, `names use the base font`.
 
 **SKSE menu pair rule** (`src/UI/MENU.cpp`, spec 006). The settings page draws into SKSE Menu Framework's **shared** ImGui context (`ImGuiMCP::`), so an unbalanced pair breaks the whole SKSE menu, other mods' pages included.
@@ -422,7 +423,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 | Hotkey rebinding | `include/Input/CaptureState.h`, `Application::InputController::RequestHotkeyCapture()` |
 | The SKSE menu reacts during a hotkey capture, or a capture takes the wrong input | `src/UI/CaptureInputGuard.cpp`, `src/Adapters/Inbound/DXGIPresentHook.cpp` (`PollCapturedInput`), `src/Adapters/Inbound/WndProcHook.cpp`, `src/UI/MENU.cpp` (`DrawKeyValueCapture`). Check the `CaptureGuard:` / `Capture:` lines first (`specs/009-fix-capture-input-leak/`) |
 | HUD slot rendering | `include/UI/SlotDrawer.h`, `src/UI/SlotDrawer.cpp` |
-| Spell name size, blurry or cut-off spell names | `src/UI/FontLoader.cpp` (`RebuildIfNeeded`, `BuildAtlas`), `include/UI/HudTextUtil.h` (`DrawSpellLabel`), `src/UI/Slotdrawer.cpp` and `src/UI/Popupdrawer.cpp` (name reserve), `src/UI/MENU.cpp` ("Size (%)"). Check the `FontLoader: atlas built` lines first (`specs/011-spell-name-font-size/`) |
+| Spell name size, blurry or cut-off spell names | `src/UI/FontLoader.cpp` (`RebuildIfNeeded`, `BuildAtlas`), `include/UI/HudTextUtil.h` (`DrawSpellLabel`), `src/UI/Slotdrawer.cpp` (HUD anchor, no name reserve), `src/UI/Popupdrawer.cpp` (popup name reserve), `src/UI/MENU.cpp` ("Size (%)"). Check the `FontLoader: atlas built` lines first (`specs/011-spell-name-font-size/`) |
 | Assignment popup | `include/UI/PopupDrawer.h`, `src/UI/PopupDrawer.cpp`, `IntegratedMagic::MagicAssign` |
 | Cooldown display | `include/Domain/SlotCooldownTracker.h` |
 | Adding a new config option | `include/Config/Config.h` + relevant `Ports/` file + `src/Config/ConfigAdapter.cpp` |

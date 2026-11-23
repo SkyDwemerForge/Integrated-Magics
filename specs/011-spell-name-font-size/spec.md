@@ -6,8 +6,9 @@ tree)
 
 **Created**: 2026-11-22
 
-**Status**: Implemented, both builds with 0 warnings. In-game validation (quickstart §1–§4, TEST_MATRIX
-10.23–10.27) is open; see the implementation log in `tasks.md`.
+**Status**: Implemented, both builds with 0 warnings. Revised 2026-12-06: the HUD no longer reserves room for the
+names, so the slots never move with the name settings (FR-008, FR-014, research R10). In-game validation (quickstart
+§1–§4, TEST_MATRIX 10.23–10.28) is open; see the implementation log in `tasks.md`.
 
 **Input**: User description: "Tamanho de fonte configurável para os nomes das magias
 @.claude/tasks/feature-04-tamanho-fonte-nomes.md". The task file quotes one player report: "Is there a way to
@@ -35,11 +36,18 @@ Source: a review of `fix/debug-build-define` at `6805b8b` (the same tree as `mai
 4. **Why enlarging is not just a scale**: the font is prepared as images at one size. Drawing it larger stretches those
    images, so the letters get blurry. Sharp larger text needs the font prepared at the larger size.
 5. **Space around the names**: the HUD reserves room for the names from the text height, for two lines. A name wider
-   than its slot wraps onto more lines.
+   than its slot wraps onto more lines. The HUD's screen position includes that room, so with the HUD anchored to a
+   screen edge, turning names on, or changing their position or padding, moves the slots.
 
 ## Clarifications
 
-None asked. The choices with a reasonable default are recorded in Assumptions.
+None asked before the plan. The choices with a reasonable default are recorded in Assumptions.
+
+### Session 2026-12-06
+
+- Q: Should the HUD keep room for the names, at the cost of the slots moving when the name size, position or padding
+  changes? → A: No. The slots are placed from the slot layout, the anchor and the offsets alone. Names are drawn
+  around them with no window clip, and a name near the screen edge can run past it (FR-008, FR-014, research R10).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -63,14 +71,15 @@ again.
 4. **Given** the player changes the size, **When** they look at the rest of the plugin's text (the popup's tooltips and
    labels), **Then** it keeps its size.
 5. **Given** the player never touches the setting, **When** they update the plugin, **Then** the names look exactly as
-   before.
+   before next to their slots. With names on and the HUD anchored to a screen edge, the slots themselves sit closer to
+   that edge than before (FR-014).
 
 ---
 
 ### User Story 2 - Large names stay sharp and in place (Priority: P1)
 
 At every size the setting allows, the names are crisp, are not cut off by the HUD's edges, and keep their position
-relative to the slots.
+relative to the slots. The slots themselves stay where they are whatever the name settings are.
 
 **Why this priority**: a larger but blurry name, or one that is cut off, does not help a player who cannot read the
 names.
@@ -81,11 +90,14 @@ position.
 **Acceptance Scenarios**:
 
 1. **Given** the largest size, **When** the names are drawn, **Then** the letters are as sharp as at the default size.
-2. **Given** the largest size and a long name, **When** it wraps, **Then** every line shows in full, inside the HUD.
+2. **Given** the largest size and a long name, **When** it wraps, **Then** every line shows in full, not cut by the
+   HUD window. Only the screen edge can cut it, when the HUD is placed so the name runs past it.
 3. **Given** any size, **When** the player picks each name position (Top, Right, Bottom, Left, Toward Center, Away
    from Center), **Then** the names sit at that position and do not cover the slot circle or its hotkey icons.
 4. **Given** an extra character set is on (for example Cyrillic), **When** the size changes, **Then** those
    characters still show.
+5. **Given** any HUD anchor, **When** the player changes the name size, position or padding, or turns names on or off,
+   **Then** the slot circles stay at the same place on screen.
 
 ---
 
@@ -122,6 +134,9 @@ often than the HUD.
   is today with long names. Each name must still show in full.
 - **The extra character sets at large sizes**: Chinese and Japanese have many characters, so preparing them at a large
   size needs much more memory. The game must not fail, and the HUD must keep working.
+- **Names near the screen edge**: with the HUD anchored to an edge and the names on that side (for example
+  BottomCenter with names at Bottom), a name can run past the screen edge, more so at large sizes. That is accepted:
+  the slots do not move to make room, and the player moves the HUD with its offset if needed (FR-014).
 - **Other HUD text**: the hotkey icons, the cooldown ring and the mode controls do not change.
 
 ## Requirements *(mandatory)*
@@ -136,8 +151,8 @@ often than the HUD.
 - **FR-006**: The size MUST be saved with the other HUD settings ("Apply changes", `styles.ini`) and loaded at game
   start. A missing key MUST mean the default, and an out-of-range value MUST be brought into range (Constitution V).
 - **FR-007**: The names MUST stay sharp at every allowed size, with no visible blur compared to the default size.
-- **FR-008**: The space the HUD and the popup reserve for the names MUST follow the name size, so names are never cut
-  off by their edges at any allowed size and position.
+- **FR-008**: Names MUST never be cut off by the HUD or popup window, at any allowed size and position. The HUD keeps
+  no room for the names (FR-014). The popup's room for the names MUST follow the name size.
 - **FR-009**: The name positions and the padding MUST keep their meaning at every size: the same side of the slot, the
   same gap from the circle and its hotkey icons.
 - **FR-010**: The extra character sets turned on in `styles.ini` MUST still show at every size.
@@ -147,6 +162,9 @@ often than the HUD.
   meaning for the rest of the plugin's text.
 - **FR-013**: The setting MUST be documented where the HUD settings are (`.claude/CLAUDE.md`, HUD / UI), and
   `docs/TEST_MATRIX.md` section 10 MUST gain cases for it (Constitution VI).
+- **FR-014**: The HUD slots' screen position MUST depend only on the slot layout, the HUD anchor and its offsets. The
+  name settings ("Show spell names", position, padding and size) MUST NOT move the slots. A name MAY run past the
+  screen edge.
 
 ### Key Entities
 
@@ -161,9 +179,12 @@ often than the HUD.
   in 10 tries out of 10.
 - **SC-002**: At the largest size, the names are as sharp as at the default size, checked side by side on screenshots.
 - **SC-003**: At the largest size, in each of the 6 name positions, a 2-spell name shows every line in full in the HUD
-  and in the popup.
+  and in the popup, with the HUD placed so the names stay on screen (for example the Center anchor).
 - **SC-004**: With the setting never changed, a screenshot of the HUD names matches one taken before the change, for
-  names of 1 or 2 lines. A name line the HUD cut off before now shows (FR-008, research R5).
+  names of 1 or 2 lines, compared next to their slots. A name line the HUD cut off before now shows (FR-008, research
+  R5). With the HUD anchored to a screen edge, the slots sit closer to that edge than before (FR-014).
+- **SC-008**: Changing the name size from 50% to 200%, the position, the padding, or turning names on and off, leaves
+  every slot circle at the same pixels, checked on screenshots with the HUD anchored to a screen edge.
 - **SC-005**: An applied size is still there after a game restart, 3 restarts out of 3.
 - **SC-006**: The rest of the plugin's text keeps its size at every name size.
 - **SC-007**: 10 size changes in a row leave the frame rate where it was before them.

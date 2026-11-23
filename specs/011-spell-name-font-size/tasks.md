@@ -15,7 +15,8 @@ marked **(in-game, user)** and run through the quickstart.
 **Organization**:
 - **Foundational** (Phase 2): the setting and the font loader. Every story needs them.
 - **US1** (change the size): the control, and the names drawn with the name font.
-- **US2** (sharp and in place): the full-screen clip, and the HUD reserve measured with the name font.
+- **US2** (sharp and in place): the full-screen clip, and the HUD anchor from the slot layout alone (T027, which
+  replaces T019).
 - **US3** (the popup): the popup reserve measured with the name font.
 
 ## Format: `[ID] [P?] [Story] Description`
@@ -171,8 +172,13 @@ start.
   `textHeightReserve` and the `switch (st.spellNamePosition)` (around line 992): `ImGui::PushFont(FontLoader::SpellNameFont());`
   before `textHeightReserve`, `ImGui::PopFont();` after the `switch`, so `GetTextLineHeight` and `CalcMaxLabelWidth`
   measure with the name font (research R4). The formulas do not change. Include `"UI/FontLoader.h"`.
-- [ ] T020 [US2] **(in-game, user)** Quickstart §3: 200% vs 100% screenshots (SC-002), the 6 positions at 200%
-  (SC-003), and 50%. Record the result.
+  **Superseded by T027** (2026-12-06): the reserve it measured was removed.
+- [X] T027 [US2] In `src/UI/Slotdrawer.cpp`, `Draw` (research R10, FR-014): remove the name reserve block
+  (`textPad*`, `textHeightReserve`, `CalcMaxLabelWidth`, the name font push of T019) and the window offset
+  (`winOffsetX/Y`). `stableHalf` = `baseHalf` + `scalePad`, and the window is placed at `hudOrigin - stableHalf`.
+  Remove the `UI/FontLoader.h` include. A comment says the slot layout alone sets the anchor.
+- [ ] T020 [US2] **(in-game, user)** Quickstart §3: 200% vs 100% screenshots (SC-002), the 6 positions at 200% with
+  the Center anchor (SC-003), 50%, and the slots staying put with an edge anchor (§3.4, SC-008). Record the result.
 
 **Checkpoint**: US1 and US2 work together.
 
@@ -205,7 +211,7 @@ start.
     `FontLoader: atlas built` lines first.
 - [X] T024 [P] In `docs/TEST_MATRIX.md` section 10, after 10.22, add a group line "Tamanho do nome das magias (spec
   `specs/011-spell-name-font-size/`):" and the cases 10.23–10.27 of quickstart §5, in Portuguese, unticked, each with
-  its expected result.
+  its expected result. Revision 2026-12-06: 10.23 and 10.25 adjusted, 10.28 added (FR-014, SC-008).
 - [X] T025 Run clang-format on every changed `.h` / `.cpp`, rebuild `release` then `debug` with 0 warnings, and check
   `git diff --stat` touches only the files in plan.md "Source Code".
 - [ ] T026 Update `specs/011-spell-name-font-size/spec.md` **Status** (Implemented, with what is still open), tick the
@@ -221,7 +227,7 @@ start.
 - **Foundational (Phase 2)**: T003 → T004; T005 → T006 → T007 → T008 (same file); T009 after T005; T010 after T009;
   T011 after all. Blocks every story.
 - **US1 (Phase 3)**: after Phase 2.
-- **US2 (Phase 4)**: T018 after T012 (same file). T019 after Phase 2.
+- **US2 (Phase 4)**: T018 after T012 (same file). T019 after Phase 2. T027 after T019 (same block).
 - **US3 (Phase 5)**: T021 after Phase 2.
 - **Polish (Phase 6)**: after the stories it documents.
 
@@ -298,3 +304,18 @@ session for T017, T020 and T022 (quickstart §1–§4), to save game restarts. T
 - **Why**: spec 010 merged as #79 (`83598b7`). `git diff 6805b8b origin/main` is empty, so the two trees are identical.
 - **How**: `git reset origin/main` with the work still uncommitted. The working tree did not change, so the builds of
   the previous entry (and the DLL installed in MO2) still match the code.
+
+### 2026-12-06: the HUD anchor ignores the names (T027)
+
+- **Decision** (user): keep the `Slotdrawer.cpp` change made after `a216793`, which removes the HUD name reserve, and
+  update the spec to match. Recorded as spec Clarifications (Session 2026-12-06), FR-008 revised, FR-014 and SC-008
+  added, research R10, contract §4, quickstart §1 and §3.4, TEST_MATRIX 10.23, 10.25 and the new 10.28.
+- **Superseded**: T019 (its reserve no longer exists). T021, the popup reserve, is unchanged.
+- **Not part of spec 011**: the same working tree also has an icon colour-grading change (`TextureManager.h/.cpp`,
+  the opaque tint picker in `MENU.cpp`, `ComputeIconTint` in `Slotdrawer.cpp`). It is outside plan.md "Source Code".
+- **Builds** (2026-12-06, the working tree with T027 and the icon change): release (reconfigured `--fresh`), then
+  debug rebuilt with `--clean-first`. 0 warnings (`warning C`) and 0 errors on both. The debug DLL and PDB are installed
+  in MO2 (DLL SHA-256 `ae79e32851f4824d…`). `atlas built`: release 0, debug 1; `spell name font too large`: both 1.
+  - **Environment**: the presets need the VS developer environment (`vcvars64.bat`) for `cl.exe` and Ninja, and
+    `vcvars64.bat` points `VCPKG_ROOT` at the VS-bundled vcpkg, so `VCPKG_ROOT=D:\vcpkg` is set again after it.
+- **Open**: T002, T017, T020 and T022 (in game, user), then T026.

@@ -52,10 +52,12 @@ SpellNameScale = 1.0
 - **Push/pop pair**: `ImGui::PushFont(FontLoader::SpellNameFont())` and `ImGui::PopFont()` are an unconditional pair
   with no `return` between them, around:
   - the measuring, wrapping and drawing in `HUD::DrawSpellLabel` (after its early returns);
-  - the name reserve in `SlotDrawer` (`textHeightReserve`, `CalcMaxLabelWidth`);
   - the name reserve in `PopupDrawer` (`textReserve`).
 - **No clipping by the window**: `DrawSpellLabel` draws between `dl->PushClipRectFullScreen()` and
   `dl->PopClipRect()`.
+- **The HUD anchor** (research R10): `SlotDrawer` places and sizes the HUD window from the slot layout's half size
+  plus `scalePad`, with no name room and no name offset. No name setting moves the slots. A name may run past the
+  screen edge.
 - **Unchanged**: the wrap width (slot diameter), the anchor (slot radius + padding + the hotkey icon reserve), the
   six positions, the text color and shadow, and the "hidden during a session" rule.
 

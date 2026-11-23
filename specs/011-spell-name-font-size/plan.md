@@ -17,11 +17,12 @@ restarting.
    character sets. At 100%, or with names off, there is no name font, so the default look is unchanged.
 3. **The rebuild** (R2, R3): when the wanted size changes and stays for 0.25 s, the atlas is rebuilt in the Present
    thunk, before `ImGui_ImplDX11_NewFrame`, from a font buffer read once at init. No file I/O after init.
-4. **Drawing** (R4, R5): `DrawSpellLabel` and the name reserve computations push the name font. Names are drawn with
-   a full-screen clip, so their window never cuts them off.
+4. **Drawing** (R4, R5, R10): `DrawSpellLabel` and the popup's name reserve push the name font. Names are drawn with
+   a full-screen clip, so their window never cuts them off. The HUD keeps no room for names, so the slots never move
+   with the name settings (revision 2026-12-06).
 5. **Safety** (R6, R8): an atlas too large for a DX11 texture falls back to the base font with a warning. The
    fallback font gets the name size too.
-6. **Ship with it** (R9): CLAUDE.md, TEST_MATRIX 10.23–10.27 and in-game validation on the debug build.
+6. **Ship with it** (R9): CLAUDE.md, TEST_MATRIX 10.23–10.28 and in-game validation on the debug build.
 
 ## Technical Context
 
@@ -72,8 +73,8 @@ docs.
 | II. Main-Thread State Machine | PASS | No `MagicState` or `KeyStateStore` change. The menu and the Present thunk share `StyleConfig` on the render thread, as the other HUD settings do (R2). |
 | III. Never Strand the Player | PASS | No session, input or restore change. A rebuild during an active slot only redraws text, and names are hidden during a session today. |
 | IV. Dual-Cast Sync | N/A | `PumpAutomatic`, `PumpCastPhase`, `OnCasterInterrupt` and `SyntheticInput` are not touched. |
-| V. Opt-In & Backward Compatibility | PASS | A new key with a safe default (1.0 = today's look). A missing or out-of-range value is handled (R7). No key renamed or removed; `[Font]` `Size` keeps its meaning. |
-| VI. Observable & Verified In-Game | PASS | Debug log per atlas build, a warning on the fallback (R9). TEST_MATRIX 10.23–10.27 are added and validated in game on the debug build (quickstart). |
+| V. Opt-In & Backward Compatibility | PASS | A new key with a safe default (1.0 = today's look). A missing or out-of-range value is handled (R7). No key renamed or removed; `[Font]` `Size` keeps its meaning. One visible change, accepted on 2026-12-06 (R10): with names on and the HUD anchored to a screen edge, the slots sit closer to that edge than before; the HUD offset moves them back. |
+| VI. Observable & Verified In-Game | PENDING | Debug log per atlas build and a warning on the fallback (R9) are implemented. TEST_MATRIX 10.23–10.28 are added; in-game validation on the debug build remains open (quickstart). |
 | Technical Constraints (per-frame work) | PASS | The font file is read once at init; a rebuild reads memory only and runs only after a settled change (R3). |
 | Merge gates | PLANNED | 0 warnings on both presets, clang-format, the TEST_MATRIX cases, CLAUDE.md updated. |
 
@@ -109,13 +110,13 @@ include/Application/HudController.h   # PrepareFonts()
 src/Application/HudController.cpp     # PrepareFonts() -> FontLoader::RebuildIfNeeded()
 src/Adapters/Inbound/DXGIPresentHook.cpp  # PrepareFonts() before ImGui_ImplDX11_NewFrame
 include/UI/HudTextUtil.h              # DrawSpellLabel: name font + full-screen clip
-src/UI/Slotdrawer.cpp                 # name reserve measured with the name font
+src/UI/Slotdrawer.cpp                 # HUD anchor from the slot layout alone, no name reserve (R10)
 src/UI/Popupdrawer.cpp                # popup name reserve measured with the name font
 src/UI/MENU.cpp                       # "Size (%)" control under "Padding"
 SKSE/Plugins/IntegratedMagic_Strings.txt  # HUD_SpellNameSize
 SKSE/Plugins/IntegratedMagics/styles.ini  # SpellNameScale = 1.0 (shipped default, documents the key)
 .claude/CLAUDE.md                     # HUD / UI: spell name size
-docs/TEST_MATRIX.md                   # 10.23–10.27
+docs/TEST_MATRIX.md                   # 10.23–10.28
 ```
 
 **Structure Decision**: the existing layers. The font work stays in `UI/FontLoader`, reached from the Present hook

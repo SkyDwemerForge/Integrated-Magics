@@ -85,7 +85,8 @@ and `CalcMaxLabelWidth`, and `Popupdrawer.cpp:331` (`GetTextLineHeight() * 1.6 +
   pushes the default font, so callers push it unconditionally and always pop.
 - `ImGui::PushFont(FontLoader::SpellNameFont())` / `PopFont()` wraps:
   - the body of `DrawSpellLabel` (measure, wrap and draw);
-  - the reserve computations in `Slotdrawer.cpp` (line height and `CalcMaxLabelWidth`) and `Popupdrawer.cpp`.
+  - the reserve computation in `Popupdrawer.cpp`. The HUD reserve in `Slotdrawer.cpp` was wrapped too, then removed
+    with the reserve itself (R10).
 - **Nothing else** is drawn with it: tooltips, the mode labels and the popup's buttons keep the base font (FR-002).
 - **Pair rule**: the push and pop are an unconditional pair with no early `return` between them. In `DrawSpellLabel`
   the push comes after the existing early returns.
@@ -104,7 +105,8 @@ The third line is clipped today.
   its window (FR-008, SC-003).
 - **The reserve** keeps its formula, with the name font's line height: 2 lines, or 1.6 in the popup. It is not sized
   from the assigned names, because then the HUD would shift every time a longer name is assigned (the HUD anchor uses
-  the reserve, `ComputeHudCenter`).
+  the reserve, `ComputeHudCenter`). **Superseded for the HUD by R10**: the HUD has no reserve any more. The popup
+  keeps it.
 - **Effect at 100%**: identical where a name fits in the window; a line that was clipped before now shows. SC-004 is
   checked with names of 1 or 2 lines (quickstart §2).
 
@@ -162,4 +164,26 @@ fail (spec Edge Cases).
 - **Always-on**: `[HUD] FontLoader: spell name font too large (<w>x<h>), names use the base font` (`spdlog::warn`).
 - **CLAUDE.md**: the HUD / UI section gets a "Spell name size" paragraph: the setting, the name font, the rebuild
   point, and the push/pop and full-screen clip rules.
-- **TEST_MATRIX**: section 10 gains 10.23–10.27 (quickstart §5).
+- **TEST_MATRIX**: section 10 gains 10.23–10.28 (quickstart §5).
+
+## R10. The HUD anchor ignores the names (revision 2026-12-06)
+
+**Findings**: with the reserve of R5, `SlotDrawer::Draw` added the name room to the HUD half size (`stableHalf`), and
+`ComputeHudCenter` places the HUD at that half size from the anchored screen edge. So with the HUD anchored to an edge,
+a larger name size, padding, another name position, or turning names on, pushed the slots away from that edge. With
+the size control of this spec the slots would move with every size change.
+
+**Decision**:
+- `stableHalf` is the slot layout's half size plus the animation and glow margin (`scalePad`), with no name room.
+  The HUD window is placed and sized from it alone, with no name offset (`winOffsetX/Y` removed).
+- The name font push in the HUD (`textHeightReserve`, `CalcMaxLabelWidth`) is removed with the reserve, so
+  `Slotdrawer.cpp` no longer includes `UI/FontLoader.h`.
+- Names still show in full thanks to the full-screen clip of R5. Only the screen edge can cut a name, when the HUD is
+  placed so the name runs past it. The player moves the HUD with its offset in that case.
+- **Effect at 100%**: the names look the same next to their slots. With names on and the HUD anchored to an edge, the
+  slots sit closer to that edge than on `main`, by the old reserve (about 2 lines + 8 px + padding, or the widest name
+  for Left / Right). With the Center anchor, or an edge on the other side, nothing moves along that axis.
+- **The popup** keeps its reserve (R5), measured with the name font (R4).
+
+**Alternatives considered**: keep the reserve (R5; the slots move with every name setting change); keep a fixed
+reserve measured at 100% (still moves the slots at large sizes and when names are turned on).

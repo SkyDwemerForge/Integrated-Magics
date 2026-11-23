@@ -27,8 +27,12 @@ build (spec 010).
 2. **After the change**: on the new build, with `SpellNameScale` absent or 1.0, take the same screenshot.
    - **Expected**: the names match the first screenshot. The debug log has `[HUD] FontLoader: atlas built (base=28 px,
      names=none, scale=1)`.
-   - **Known difference**: a name that needs 3 lines (for example `Flames | Healing` when a word is wider than the
-     slot) now shows its third line, which the HUD window cut off before (research R5).
+   - **Known differences**:
+     - a name that needs 3 lines (for example `Flames | Healing` when a word is wider than the slot) now shows its
+       third line, which the HUD window cut off before (research R5);
+     - with the HUD anchored to a screen edge (for example BottomCenter), the slots sit closer to that edge than in the
+       first screenshot, because the HUD no longer keeps room for the names (research R10). Compare the names next to
+       their slots, not their screen position.
 
 ## §2. Changing the size (US1, FR-001, FR-004, FR-005, SC-001)
 
@@ -51,11 +55,17 @@ build (spec 010).
 
 1. Set 200%. Take a screenshot. Set 100% and take another one.
    - **Expected**: at 200% the letters are as sharp as at 100%, with no blur at the edges (SC-002).
-2. At 200%, select each of the 6 positions (Top, Right, Bottom, Left, Toward Center, Away from Center).
+2. Set the HUD anchor to Center. At 200%, select each of the 6 positions (Top, Right, Bottom, Left, Toward Center,
+   Away from Center).
    - **Expected**: every line of every name shows in full, including the 2-spell name. The names sit on the chosen side
      and do not cover the slot circle or its hotkey icons (SC-003).
 3. At 50%, check the same positions.
    - **Expected**: small but readable names, at the same gap from the circle.
+4. **The slots stay put** (FR-014, SC-008): set the anchor to BottomCenter, names at Bottom, and take a screenshot.
+   Then change the size between 50% and 200%, the padding, the position, and turn names off and on, with a screenshot
+   after each.
+   - **Expected**: the slot circles are at the same pixels in every screenshot. At 200% the names below the slots may
+     run past the bottom of the screen; that is accepted, and the HUD offset moves the slots up.
 
 ## §4. Other text, the popup and the edge cases (US1 scenario 4, US3, Edge Cases)
 
@@ -81,3 +91,4 @@ build (spec 010).
 | 10.25 200%: sharp, full, in place in the 6 positions | §3 |
 | 10.26 Popup names follow the size, other text does not | §4.1 |
 | 10.27 Names off/on and out-of-range INI | §4.2, §4.4 |
+| 10.28 The slots do not move with the name settings | §3.4 |

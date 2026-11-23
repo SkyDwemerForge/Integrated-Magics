@@ -9,7 +9,6 @@
 #include "Config/StyleConfig.h"
 #include "PCH.h"
 #include "Shared/Hand.h"
-#include "UI/FontLoader.h"
 #include "UI/HudState.h"
 #include "UI/HudTextUtil.h"
 #include "UI/HudView.h"
@@ -990,59 +989,9 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         const LayoutVec2 baseHalf =
             SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.ringRadius, st.slotSpacing, st.gridColumns);
 
-        float textPadTop = 0.f, textPadBottom = 0.f, textPadLeft = 0.f, textPadRight = 0.f;
-        if (st.showSpellNamesInHud) {
-            // The reserve is measured with the spell name font (spec 011). Unconditional pair, closed after the switch.
-            ImGui::PushFont(FontLoader::SpellNameFont());
-            const float textHeightReserve = ImGui::GetTextLineHeight() * 2.f + 8.f + st.spellNamePadding;
-
-            const auto CalcMaxLabelWidth = [&]() -> float {
-                float maxW = 0.f;
-                for (int i = 0; i < n; ++i) {
-                    const auto& sv = v.slots[i];
-                    float w = 0.f;
-                    if (sv.shoutFormID || sv.isTwoHanded) {
-                        if (sv.labelForm) w = ImGui::CalcTextSize(sv.labelForm->GetName()).x;
-                    } else {
-                        const bool same =
-                            sv.rightSpell && sv.leftSpell && (sv.rightSpell->GetFormID() == sv.leftSpell->GetFormID());
-                        const bool onlyOne = (sv.rightSpell != nullptr) != (sv.leftSpell != nullptr);
-                        if (same || onlyOne) {
-                            if (const auto* sp = sv.rightSpell ? sv.rightSpell : sv.leftSpell)
-                                w = ImGui::CalcTextSize(sp->GetName()).x;
-                        } else if (sv.leftSpell && sv.rightSpell) {
-                            const std::string combined =
-                                std::string(sv.leftSpell->GetName()) + " | " + sv.rightSpell->GetName();
-                            w = ImGui::CalcTextSize(combined.c_str()).x;
-                        }
-                    }
-                    maxW = std::max(maxW, w);
-                }
-                return maxW + st.spellNamePadding + 8.f;
-            };
-
-            switch (st.spellNamePosition) {
-                case ButtonLabelCorner::Top:
-                    textPadTop = textHeightReserve;
-                    break;
-                case ButtonLabelCorner::Bottom:
-                    textPadBottom = textHeightReserve;
-                    break;
-                case ButtonLabelCorner::Left:
-                    textPadLeft = CalcMaxLabelWidth();
-                    break;
-                case ButtonLabelCorner::Right:
-                    textPadRight = CalcMaxLabelWidth();
-                    break;
-                default:
-                    textPadTop = textPadBottom = textPadLeft = textPadRight = textHeightReserve;
-                    break;
-            }
-            ImGui::PopFont();
-        }
-
-        const LayoutVec2 stableHalf = {baseHalf.x + scalePad + std::max(textPadLeft, textPadRight),
-                                       baseHalf.y + scalePad + std::max(textPadTop, textPadBottom)};
+        // The slot layout alone determines the HUD anchor. Spell labels use a full-screen clip rect and may extend
+        // past the display edge, so changing their padding or font size never moves the slots themselves.
+        const LayoutVec2 stableHalf = {baseHalf.x + scalePad, baseHalf.y + scalePad};
 
         ImGuiIO fakeIo = io;
         fakeIo.DisplaySize = IntegratedMagic::HUD::GetDisplaySize();
@@ -1113,11 +1062,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             }
         }
 
-        const float winOffsetX = (textPadRight - textPadLeft) * 0.5f;
-        const float winOffsetY = (textPadBottom - textPadTop) * 0.5f;
-
-        ImGui::SetNextWindowPos({hudOrigin.x - stableHalf.x + winOffsetX, hudOrigin.y - stableHalf.y + winOffsetY},
-                                ImGuiCond_Always);
+        ImGui::SetNextWindowPos({hudOrigin.x - stableHalf.x, hudOrigin.y - stableHalf.y}, ImGuiCond_Always);
         ImGui::SetNextWindowSize({stableHalf.x * 2.f, stableHalf.y * 2.f}, ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.f);
         ImGui::Begin(kHudWindowID, nullptr,
