@@ -314,16 +314,14 @@ HUD_Glow_Radius=Radius##glowradius
 HUD_Glow_Intensity=Intensity##glowintensity
 HUD_Glow_PulseSpeed=Pulse Speed##pulsespeed
 
-# School colors
-HUD_Colors_Schools=School Colors
-HUD_Colors_Fill=Fill
+# School colors (active slot glow)
+HUD_Colors_Schools=School Glow Colors
 HUD_School_Alteration=Alteration
 HUD_School_Conjuration=Conjuration
 HUD_School_Destruction=Destruction
 HUD_School_Illusion=Illusion
 HUD_School_Restoration=Restoration
 HUD_School_Default=Default
-HUD_School_Empty=Empty
 
 # ----------------------------
 # HUD popup (in game) — hints bar

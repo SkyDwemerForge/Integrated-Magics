@@ -1328,35 +1328,18 @@ namespace {
             }
 
             ImGuiMCP::Spacing();
-            ImGuiMCP::SeparatorText(S::Get("HUD_Colors_Schools", "School Colors").c_str());
+            ImGuiMCP::SeparatorText(S::Get("HUD_Colors_Schools", "School Glow Colors").c_str());
 
-            if (ImGuiMCP::BeginTable("##schoolcolors", 2, ImGuiMCP::ImGuiTableFlags_BordersInnerV)) {
-                ImGuiMCP::TableSetupColumn(S::Get("HUD_Colors_Fill", "Fill").c_str(),
-                                           ImGuiMCP::ImGuiTableColumnFlags_WidthStretch);
-                ImGuiMCP::TableSetupColumn(S::Get("HUD_Colors_Glow", "Glow").c_str(),
-                                           ImGuiMCP::ImGuiTableColumnFlags_WidthStretch);
-                ImGuiMCP::TableHeadersRow();
-
-                auto schoolRow = [&](std::string_view nameKey, std::string_view nameFallback, std::uint32_t& fill,
-                                     std::uint32_t& glow) {
-                    const std::string name = S::Get(nameKey, nameFallback);
-                    ImGuiMCP::TableNextRow();
-                    ImGuiMCP::TableSetColumnIndex(0);
-                    colorEdit((name + "##f").c_str(), fill);
-                    ImGuiMCP::TableSetColumnIndex(1);
-                    colorEdit((name + "##g").c_str(), glow);
-                };
-
-                schoolRow("HUD_School_Alteration", "Alteration", st.alterationFill, st.alterationGlow);
-                schoolRow("HUD_School_Conjuration", "Conjuration", st.conjurationFill, st.conjurationGlow);
-                schoolRow("HUD_School_Destruction", "Destruction", st.destructionFill, st.destructionGlow);
-                schoolRow("HUD_School_Illusion", "Illusion", st.illusionFill, st.illusionGlow);
-                schoolRow("HUD_School_Restoration", "Restoration", st.restorationFill, st.restorationGlow);
-                schoolRow("HUD_School_Default", "Default", st.defaultFill, st.defaultGlow);
-                schoolRow("HUD_School_Empty", "Empty", st.emptyFill, st.emptyFill);
-
-                ImGuiMCP::EndTable();
-            }
+            // Active-slot glow color per school. There is no per-school fill: every spell has an icon.
+            auto schoolGlow = [&](std::string_view nameKey, std::string_view nameFallback, std::uint32_t& glow) {
+                colorEdit((S::Get(nameKey, nameFallback) + "##g").c_str(), glow);
+            };
+            schoolGlow("HUD_School_Alteration", "Alteration", st.alterationGlow);
+            schoolGlow("HUD_School_Conjuration", "Conjuration", st.conjurationGlow);
+            schoolGlow("HUD_School_Destruction", "Destruction", st.destructionGlow);
+            schoolGlow("HUD_School_Illusion", "Illusion", st.illusionGlow);
+            schoolGlow("HUD_School_Restoration", "Restoration", st.restorationGlow);
+            schoolGlow("HUD_School_Default", "Default", st.defaultGlow);
             ImGuiMCP::Spacing();
         }
     }

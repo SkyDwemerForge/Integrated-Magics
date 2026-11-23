@@ -242,19 +242,12 @@ namespace IntegratedMagic {
         ringCenterFill = GetColor(ini, "Colors", "RingCenterFill", ringCenterFill);
         ringCenterBorder = GetColor(ini, "Colors", "RingCenterBorder", ringCenterBorder);
 
-        alterationFill = GetColor(ini, "SchoolColors", "AlterationFill", alterationFill);
         alterationGlow = GetColor(ini, "SchoolColors", "AlterationGlow", alterationGlow);
-        conjurationFill = GetColor(ini, "SchoolColors", "ConjurationFill", conjurationFill);
         conjurationGlow = GetColor(ini, "SchoolColors", "ConjurationGlow", conjurationGlow);
-        destructionFill = GetColor(ini, "SchoolColors", "DestructionFill", destructionFill);
         destructionGlow = GetColor(ini, "SchoolColors", "DestructionGlow", destructionGlow);
-        illusionFill = GetColor(ini, "SchoolColors", "IllusionFill", illusionFill);
         illusionGlow = GetColor(ini, "SchoolColors", "IllusionGlow", illusionGlow);
-        restorationFill = GetColor(ini, "SchoolColors", "RestorationFill", restorationFill);
         restorationGlow = GetColor(ini, "SchoolColors", "RestorationGlow", restorationGlow);
-        defaultFill = GetColor(ini, "SchoolColors", "DefaultFill", defaultFill);
         defaultGlow = GetColor(ini, "SchoolColors", "DefaultGlow", defaultGlow);
-        emptyFill = GetColor(ini, "SchoolColors", "EmptyFill", emptyFill);
 
         {
             const char* v = ini.GetValue("Gradient", "Type", nullptr);
@@ -445,19 +438,17 @@ namespace IntegratedMagic {
         setColor("Colors", "RingCenterFill", ringCenterFill);
         setColor("Colors", "RingCenterBorder", ringCenterBorder);
 
-        setColor("SchoolColors", "AlterationFill", alterationFill);
         setColor("SchoolColors", "AlterationGlow", alterationGlow);
-        setColor("SchoolColors", "ConjurationFill", conjurationFill);
         setColor("SchoolColors", "ConjurationGlow", conjurationGlow);
-        setColor("SchoolColors", "DestructionFill", destructionFill);
         setColor("SchoolColors", "DestructionGlow", destructionGlow);
-        setColor("SchoolColors", "IllusionFill", illusionFill);
         setColor("SchoolColors", "IllusionGlow", illusionGlow);
-        setColor("SchoolColors", "RestorationFill", restorationFill);
         setColor("SchoolColors", "RestorationGlow", restorationGlow);
-        setColor("SchoolColors", "DefaultFill", defaultFill);
         setColor("SchoolColors", "DefaultGlow", defaultGlow);
-        setColor("SchoolColors", "EmptyFill", emptyFill);
+        // The per-school fill colors were removed: drop their keys from existing files.
+        for (const char* key : {"AlterationFill", "ConjurationFill", "DestructionFill", "IllusionFill",
+                                "RestorationFill", "DefaultFill", "EmptyFill"}) {
+            ini.Delete("SchoolColors", key);
+        }
 
         static constexpr const char* kGradientNames[] = {"None", "Radial", "Linear"};
         ini.SetValue("Gradient", "Type", kGradientNames[static_cast<int>(slotGradientType)]);

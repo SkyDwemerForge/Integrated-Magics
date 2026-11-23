@@ -28,11 +28,6 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
         inline const StyleConfig& Style() { return StyleConfig::Get(); }
 
-        struct Palette {
-            ImU32 fill;
-            ImU32 glow;
-        };
-
         inline float Length2D(float x, float y) { return std::sqrt(x * x + y * y); }
 
         inline void Normalize2D(float& x, float& y) {
@@ -118,29 +113,30 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             }
         }
 
-        Palette SchoolPalette(RE::ActorValue av) {
+        ImU32 SchoolGlow(RE::ActorValue av) {
             const auto& st = Style();
             switch (av) {
                 using enum RE::ActorValue;
                 case kAlteration:
-                    return {st.alterationFill, st.alterationGlow};
+                    return st.alterationGlow;
                 case kConjuration:
-                    return {st.conjurationFill, st.conjurationGlow};
+                    return st.conjurationGlow;
                 case kDestruction:
-                    return {st.destructionFill, st.destructionGlow};
+                    return st.destructionGlow;
                 case kIllusion:
-                    return {st.illusionFill, st.illusionGlow};
+                    return st.illusionGlow;
                 case kRestoration:
-                    return {st.restorationFill, st.restorationGlow};
+                    return st.restorationGlow;
                 default:
-                    return {st.defaultFill, st.defaultGlow};
+                    return st.defaultGlow;
             }
         }
 
-        Palette SpellPalette(RE::SpellItem const* spell) {
-            if (!spell) return {Style().emptyFill, IM_COL32(0, 0, 0, 0)};
+        // The active-slot glow color of a spell's school; transparent for an empty hand.
+        ImU32 SpellGlow(RE::SpellItem const* spell) {
+            if (!spell) return IM_COL32(0, 0, 0, 0);
             const auto* fx = spell->GetCostliestEffectItem();
-            if (!fx || !fx->baseEffect) return SchoolPalette(RE::ActorValue::kNone);
+            if (!fx || !fx->baseEffect) return SchoolGlow(RE::ActorValue::kNone);
             auto av = fx->baseEffect->GetMagickSkill();
             if (av == RE::ActorValue::kNone) av = fx->baseEffect->data.primaryAV;
             return SchoolPalette(av);
@@ -586,12 +582,9 @@ namespace IntegratedMagic::HUD::SlotDrawer {
     void DrawSlotVisual(ImDrawList* dl, ImVec2 center, float r, bool isActive, RE::SpellItem const* rSpell,
                         RE::SpellItem const* lSpell, RE::FormID shoutFormID, bool forceOffset, bool canCast,
                         bool onCooldown, float cooldownProgress) {
-        const auto rPal = SpellPalette(rSpell);
-        const auto lPal = SpellPalette(lSpell);
-
         if (isActive) {
-            DrawGlowShape(dl, center, r, rPal.glow);
-            DrawGlowShape(dl, center, r, lPal.glow);
+            DrawGlowShape(dl, center, r, SpellGlow(rSpell));
+            DrawGlowShape(dl, center, r, SpellGlow(lSpell));
         }
 
         if (onCooldown) {
