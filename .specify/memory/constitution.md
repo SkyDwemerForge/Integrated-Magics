@@ -71,7 +71,9 @@ While `_session.isDualCasting` is true:
   with an UP for the other hand in the same frame, and both MUST go DOWN together on the next frame
   (`pendingRestartNextFrame`).
 - Any change to `PumpAutomatic`, `PumpCastPhase`, `OnCasterInterrupt`, or `SyntheticInput` MUST be
-  verified against `docs/TEST_MATRIX.md` section 1 (dual-cast regression) before merge.
+  verified in-game for dual-cast regression before merge. The spec's `quickstart.md` MUST include
+  dual-cast cases: both hands go DOWN together, a restart releases and presses both hands, and the
+  spell fires as one dual cast.
 
 Rationale: if the hands desync, the game's behavior graph leaves dual-cast mode and fires two
 single casts. This principle cannot be waived through Complexity Tracking.
@@ -100,15 +102,15 @@ assignments break saves and generate the bug reports this project spends most of
 - Every state transition, phase change, synthetic input dispatch, and restore decision MUST emit a
   `MAGIC_DEBUG_LOG` line with a bracketed component prefix (`[FLOW]`, `[State]`, `[Input]`,
   `[SaveLoad]`, `[Action]`, `[SpellSystem]`, ...). Debug logging MUST compile out of release builds.
-- There is no automated test harness against the running game; `docs/TEST_MATRIX.md` is the
-  acceptance suite. Each spec MUST list the TEST_MATRIX cases it affects and add new cases for new
-  behavior. A feature is done only when those cases pass in-game on a DEBUG build and the log output
-  has been reviewed.
+- There is no automated test harness against the running game; each spec's `quickstart.md` is its
+  acceptance suite. It MUST list the in-game validation cases for the behavior the spec changes or
+  adds, each with its steps, its expected result, and the log lines to check. A feature is done only
+  when those cases pass in-game on a DEBUG build and the log output has been reviewed.
 - Logic with no game dependency (hotkey matching, edge detection, timing windows, cooldown math)
   SHOULD stay free of `RE::` types so it can be unit-tested if a harness is introduced.
 
 Rationale: game timing (animation events, caster states) cannot be faithfully mocked, so logs plus
-the manual matrix are the only reliable evidence that a cast flow works.
+the manual in-game cases are the only reliable evidence that a cast flow works.
 
 ## Technical Constraints
 
@@ -138,9 +140,10 @@ the manual matrix are the only reliable evidence that a cast flow works.
   (typos, one-line corrections) MAY skip it. Notes in `.claude/tasks/*.md` are inputs to specs.
 - **Merge gates** (all MUST pass):
   1. Both `debug` and `release` presets build with no new warnings.
-  2. The TEST_MATRIX cases listed in the spec pass in-game; changes to the cast pipeline also pass
-     section 1.
-  3. With every new patch flag OFF, baseline behavior (TEST_MATRIX 5.1) is unchanged.
+  2. The in-game cases in the spec's `quickstart.md` pass; changes to the cast pipeline also pass
+     the dual-cast regression cases required by Principle IV.
+  3. With every new patch flag OFF, baseline behavior is unchanged; the spec's `quickstart.md`
+     includes that baseline case.
   4. `.claude/CLAUDE.md` is updated whenever architecture, state fields, invariants, or config
      options change.
 - **Plugin versioning**: `project(IntegratedMagic VERSION x.y.z)` in `CMakeLists.txt` follows semver:
@@ -153,8 +156,7 @@ the manual matrix are the only reliable evidence that a cast flow works.
   guidance file (architecture map, file lookup, debugging tips); when it conflicts with this
   document, the constitution wins and `CLAUDE.md` MUST be corrected.
 - **Amendments** are made with `/speckit-constitution` and merged through a pull request that reviews
-  the Sync Impact Report and updates any affected documents (`.claude/CLAUDE.md`,
-  `docs/TEST_MATRIX.md`).
+  the Sync Impact Report and updates any affected documents (`.claude/CLAUDE.md`).
 - **Versioning policy**: MAJOR when a principle is removed or redefined incompatibly; MINOR when a
   principle or section is added or materially expanded; PATCH for clarifications and wording.
 - **Compliance**: every `/speckit-plan` MUST complete the Constitution Check against Principles I–VI.
@@ -162,4 +164,4 @@ the manual matrix are the only reliable evidence that a cast flow works.
   Principle IV (NON-NEGOTIABLE) cannot be waived. Pull request reviews MUST confirm the merge gates.
 - **Review cadence**: the constitution is revisited at each MINOR or MAJOR plugin release.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-19 | **Last Amended**: 2026-11-19
+**Version**: 1.1.0 | **Ratified**: 2026-11-19 | **Last Amended**: 2026-12-06
