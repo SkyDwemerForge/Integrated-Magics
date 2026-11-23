@@ -22,7 +22,7 @@ restarting.
    with the name settings (revision 2026-12-06).
 5. **Safety** (R6, R8): an atlas too large for a DX11 texture falls back to the base font with a warning. The
    fallback font gets the name size too.
-6. **Ship with it** (R9): CLAUDE.md, TEST_MATRIX 10.23–10.28 and in-game validation on the debug build.
+6. **Ship with it** (R9): CLAUDE.md and in-game validation on the debug build (quickstart).
 
 ## Technical Context
 
@@ -74,9 +74,9 @@ docs.
 | III. Never Strand the Player | PASS | No session, input or restore change. A rebuild during an active slot only redraws text, and names are hidden during a session today. |
 | IV. Dual-Cast Sync | N/A | `PumpAutomatic`, `PumpCastPhase`, `OnCasterInterrupt` and `SyntheticInput` are not touched. |
 | V. Opt-In & Backward Compatibility | PASS | A new key with a safe default (1.0 = today's look). A missing or out-of-range value is handled (R7). No key renamed or removed; `[Font]` `Size` keeps its meaning. One visible change, accepted on 2026-12-06 (R10): with names on and the HUD anchored to a screen edge, the slots sit closer to that edge than before; the HUD offset moves them back. |
-| VI. Observable & Verified In-Game | PENDING | Debug log per atlas build and a warning on the fallback (R9) are implemented. TEST_MATRIX 10.23–10.28 are added; in-game validation on the debug build remains open (quickstart). |
+| VI. Observable & Verified In-Game | PENDING | Debug log per atlas build and a warning on the fallback (R9) are implemented. In-game validation on the debug build (quickstart §1–§4) remains open. |
 | Technical Constraints (per-frame work) | PASS | The font file is read once at init; a rebuild reads memory only and runs only after a settled change (R3). |
-| Merge gates | PLANNED | 0 warnings on both presets, clang-format, the TEST_MATRIX cases, CLAUDE.md updated. |
+| Merge gates | PLANNED | 0 warnings on both presets, clang-format, the quickstart validated in game, CLAUDE.md updated. |
 
 **Post-design re-check (after Phase 1)**: PASS. The contracts add one INI key, one control, one call in the Present
 thunk and two log lines. Nothing in them reaches the domain or input layers.
@@ -116,7 +116,6 @@ src/UI/MENU.cpp                       # "Size (%)" control under "Padding"
 SKSE/Plugins/IntegratedMagic_Strings.txt  # HUD_SpellNameSize
 SKSE/Plugins/IntegratedMagics/styles.ini  # SpellNameScale = 1.0 (shipped default, documents the key)
 .claude/CLAUDE.md                     # HUD / UI: spell name size
-docs/TEST_MATRIX.md                   # 10.23–10.28
 ```
 
 **Structure Decision**: the existing layers. The font work stays in `UI/FontLoader`, reached from the Present hook

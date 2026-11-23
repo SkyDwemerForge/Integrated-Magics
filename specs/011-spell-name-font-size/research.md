@@ -164,7 +164,6 @@ fail (spec Edge Cases).
 - **Always-on**: `[HUD] FontLoader: spell name font too large (<w>x<h>), names use the base font` (`spdlog::warn`).
 - **CLAUDE.md**: the HUD / UI section gets a "Spell name size" paragraph: the setting, the name font, the rebuild
   point, and the push/pop and full-screen clip rules.
-- **TEST_MATRIX**: section 10 gains 10.23–10.28 (quickstart §5).
 
 ## R10. The HUD anchor ignores the names (revision 2026-12-06)
 

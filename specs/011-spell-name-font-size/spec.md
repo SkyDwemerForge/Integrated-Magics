@@ -8,7 +8,7 @@ tree)
 
 **Status**: Implemented, both builds with 0 warnings. Revised 2026-12-06: the HUD no longer reserves room for the
 names, so the slots never move with the name settings (FR-008, FR-014, research R10). In-game validation (quickstart
-§1–§4, TEST_MATRIX 10.23–10.28) is open; see the implementation log in `tasks.md`.
+§1–§4) is open; see the implementation log in `tasks.md`.
 
 **Input**: User description: "Tamanho de fonte configurável para os nomes das magias
 @.claude/tasks/feature-04-tamanho-fonte-nomes.md". The task file quotes one player report: "Is there a way to
@@ -161,7 +161,7 @@ often than the HUD.
 - **FR-012**: No other setting, saved data, input or cast behavior changes. The existing `[Font]` `Size` key keeps its
   meaning for the rest of the plugin's text.
 - **FR-013**: The setting MUST be documented where the HUD settings are (`.claude/CLAUDE.md`, HUD / UI), and
-  `docs/TEST_MATRIX.md` section 10 MUST gain cases for it (Constitution VI).
+  validated in game through the quickstart (Constitution VI).
 - **FR-014**: The HUD slots' screen position MUST depend only on the slot layout, the HUD anchor and its offsets. The
   name settings ("Show spell names", position, padding and size) MUST NOT move the slots. A name MAY run past the
   screen edge.

@@ -61,7 +61,7 @@ Call-site hooks (`Hook::stl::write_call` / `write_jmp` in `extern/Detours/HookUt
 1. Install it from `Install_Hooks()`, or from a hook that runs later, as `WndProcHook` does.
 2. If it uses the trampoline, bump `kCallHookCount`, or adjust the byte math for 6-byte patches. If the `static_assert` fires, raise `kHookSpaceBytes`.
 3. Log `spdlog::info("[Hooks] <Name> installed")` after the patch is written.
-4. Add it to the table above and to `docs/TEST_MATRIX.md` section 0.
+4. Add it to the table above.
 
 > History: commit `6188de8` (#64) removed the old upfront `AllocTrampoline(64)`. It went unnoticed until the CommonLib update to v10.1.0 (`8aaf4bb`) made repeated reservation requests no-ops, after which the second call hook failed with `Trampoline.cpp(164): Failed to handle allocation request`. See `specs/001-fix-trampoline-allocation/`.
 

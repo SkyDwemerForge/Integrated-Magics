@@ -209,13 +209,11 @@ start.
   - **Common tasks → files**: a row "Spell name size, blurry or cut-off names" → `src/UI/FontLoader.cpp`,
     `include/UI/HudTextUtil.h`, `src/UI/Slotdrawer.cpp`, `src/UI/Popupdrawer.cpp`, `src/UI/MENU.cpp`; check the
     `FontLoader: atlas built` lines first.
-- [X] T024 [P] In `docs/TEST_MATRIX.md` section 10, after 10.22, add a group line "Tamanho do nome das magias (spec
-  `specs/011-spell-name-font-size/`):" and the cases 10.23–10.27 of quickstart §5, in Portuguese, unticked, each with
-  its expected result. Revision 2026-12-06: 10.23 and 10.25 adjusted, 10.28 added (FR-014, SC-008).
+- [X] T024 [P] Dropped (2026-12-06): the in-game cases live only in [quickstart.md](quickstart.md).
 - [X] T025 Run clang-format on every changed `.h` / `.cpp`, rebuild `release` then `debug` with 0 warnings, and check
   `git diff --stat` touches only the files in plan.md "Source Code".
-- [ ] T026 Update `specs/011-spell-name-font-size/spec.md` **Status** (Implemented, with what is still open), tick the
-  TEST_MATRIX cases the user validated (T017, T020, T022), and complete the implementation log below.
+- [ ] T026 Update `specs/011-spell-name-font-size/spec.md` **Status** (Implemented, with what is still open), record
+  the in-game results of T017, T020 and T022, and complete the implementation log below.
 
 ---
 
@@ -297,7 +295,7 @@ session for T017, T020 and T022 (quickstart §1–§4), to save game restarts. T
 - **Strings in the DLLs**: `atlas built` release 0, debug 1. `spell name font too large`, `atlas build failed`,
   `Size (%)##spellnamesize` and `SpellNameScale` are in both.
 - **Diff**: 15 files, all in plan.md "Source Code" plus the docs.
-- **Open**: T002, T017, T020 and T022 (in game, user), then T026 (ticking the TEST_MATRIX cases).
+- **Open**: T002, T017, T020 and T022 (in game, user), then T026.
 
 ### 2026-11-22: base moved to `main`
 
@@ -309,7 +307,7 @@ session for T017, T020 and T022 (quickstart §1–§4), to save game restarts. T
 
 - **Decision** (user): keep the `Slotdrawer.cpp` change made after `a216793`, which removes the HUD name reserve, and
   update the spec to match. Recorded as spec Clarifications (Session 2026-12-06), FR-008 revised, FR-014 and SC-008
-  added, research R10, contract §4, quickstart §1 and §3.4, TEST_MATRIX 10.23, 10.25 and the new 10.28.
+  added, research R10, contract §4, quickstart §1 and §3.4.
 - **Superseded**: T019 (its reserve no longer exists). T021, the popup reserve, is unchanged.
 - **Not part of spec 011**: the same working tree also has an icon colour-grading change (`TextureManager.h/.cpp`,
   the opaque tint picker in `MENU.cpp`, `ComputeIconTint` in `Slotdrawer.cpp`). It is outside plan.md "Source Code".

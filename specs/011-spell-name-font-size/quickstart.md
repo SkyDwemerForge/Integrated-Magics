@@ -81,14 +81,3 @@ build (spec 010).
 5. **Optional, extra character sets**: with a font that has Cyrillic glyphs and `RangeCyrillic = true`, give a slot a
    spell with a Cyrillic name (for example from a translation).
    - **Expected**: the characters show at 50%, 100% and 200% (FR-010).
-
-## §5. TEST_MATRIX cases (section 10)
-
-| Case | Covered by |
-|---|---|
-| 10.23 Default size unchanged | §1 |
-| 10.24 Size changes live, saved, kept after restart | §2 |
-| 10.25 200%: sharp, full, in place in the 6 positions | §3 |
-| 10.26 Popup names follow the size, other text does not | §4.1 |
-| 10.27 Names off/on and out-of-range INI | §4.2, §4.4 |
-| 10.28 The slots do not move with the name settings | §3.4 |
