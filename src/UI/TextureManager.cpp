@@ -1,5 +1,7 @@
 #include "UI/TextureManager.h"
 
+#include <algorithm>
+#include <cmath>
 #include <format>
 #include <utility>
 
@@ -11,6 +13,20 @@
 #define NANOSVGRAST_IMPLEMENTATION
 #include "nanosvgrast.h"
 namespace IntegratedMagic {
+    namespace {
+        struct IconColorGrade {
+            std::uint32_t tintColor;
+            std::uint8_t saturation;
+            std::uint8_t brightness;
+            float tintStrength;
+
+            bool operator==(const IconColorGrade&) const = default;
+        };
+
+        bool g_iconColorGradeApplied = false;
+        IconColorGrade g_iconColorGrade{};
+    }
+
     std::string TextureManager::NormalizePluginName(std::string s) {
         for (auto& c : s) {
             if (c == '/') {
@@ -125,6 +141,74 @@ namespace IntegratedMagic {
         xbox_icons_.clear();
         ps_icons_.clear();
         keyboard_icons_.clear();
+        g_iconColorGradeApplied = false;
+    }
+
+    void TextureManager::UpdateIconColorGrading() {
+        const auto& st = StyleConfig::Get();
+        const IconColorGrade wanted = {st.iconTintColor, st.iconSaturation, st.iconBrightness,
+                                       std::clamp(st.iconTintStrength, 0.f, 1.f)};
+        if (g_iconColorGradeApplied && wanted == g_iconColorGrade) return;
+
+        const auto update = [&](auto& images) {
+            for (auto& [_, image] : images) {
+                UpdateImageColorGrading(image, wanted.tintColor, wanted.saturation, wanted.brightness,
+                                        wanted.tintStrength);
+            }
+        };
+        update(icons_);
+        update(stable_form_icons_);
+        update(legacy_formid_icons_);
+
+        g_iconColorGrade = wanted;
+        g_iconColorGradeApplied = true;
+    }
+
+    void TextureManager::UpdateImageColorGrading(Image& image, std::uint32_t tintColor, std::uint8_t saturation,
+                                                 std::uint8_t brightness, float tintStrength) {
+        if (!image.valid() || image.sourcePixels.empty()) return;
+
+        const float tintAlpha = ((tintColor >> 24) & 0xFF) / 255.f;
+        const float tintMix = tintAlpha * std::clamp(tintStrength, 0.f, 1.f);
+        const float tintR = (tintColor & 0xFF) / 255.f;
+        const float tintG = ((tintColor >> 8) & 0xFF) / 255.f;
+        const float tintB = ((tintColor >> 16) & 0xFF) / 255.f;
+        const float saturationScale = saturation / 255.f;
+        const float brightnessScale = brightness / 128.f;
+
+        std::vector<unsigned char> pixels = image.sourcePixels;
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+            float r = pixels[i] / 255.f;
+            float g = pixels[i + 1] / 255.f;
+            float b = pixels[i + 2] / 255.f;
+            const float gray = r * 0.299f + g * 0.587f + b * 0.114f;
+            r = std::lerp(gray, r, saturationScale);
+            g = std::lerp(gray, g, saturationScale);
+            b = std::lerp(gray, b, saturationScale);
+            r = std::clamp(std::lerp(r, tintR, tintMix) * brightnessScale, 0.f, 1.f);
+            g = std::clamp(std::lerp(g, tintG, tintMix) * brightnessScale, 0.f, 1.f);
+            b = std::clamp(std::lerp(b, tintB, tintMix) * brightnessScale, 0.f, 1.f);
+            pixels[i] = static_cast<unsigned char>(r * 255.f + .5f);
+            pixels[i + 1] = static_cast<unsigned char>(g * 255.f + .5f);
+            pixels[i + 2] = static_cast<unsigned char>(b * 255.f + .5f);
+        }
+
+        ID3D11Resource* resource = nullptr;
+        image.texture->GetResource(&resource);
+        ID3D11Texture2D* texture = nullptr;
+        const HRESULT queryResult = resource ? resource->QueryInterface(IID_PPV_ARGS(&texture)) : E_FAIL;
+        if (resource) resource->Release();
+        if (FAILED(queryResult) || !texture) return;
+
+        auto* rendererDevice = RE::BSGraphics::Renderer::GetDevice();
+        auto* device = reinterpret_cast<ID3D11Device*>(rendererDevice);
+        ID3D11DeviceContext* context = nullptr;
+        if (device) device->GetImmediateContext(&context);
+        if (context) {
+            context->UpdateSubresource(texture, 0, nullptr, pixels.data(), static_cast<UINT>(image.width * 4), 0);
+            context->Release();
+        }
+        texture->Release();
     }
 
     void TextureManager::LoadUniqueSpellIcons() {
@@ -500,6 +584,7 @@ namespace IntegratedMagic {
 
         ID3D11Texture2D* tex{nullptr};
         HRESULT hr = d3dDevice->CreateTexture2D(&desc, &sub, &tex);
+        out.sourcePixels.assign(data, data + w * h * 4);
         free(data);
         if (FAILED(hr) || !tex) return false;
 

@@ -282,36 +282,8 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
     ImU32 ComputeIconTint() {
         const auto& st = Style();
-        float r = 1.f;
-        float g = 1.f;
-        float b = 1.f;
         const float alpha = st.iconAlpha / 255.f;
-
-        if ((st.iconTintColor >> 24) > 0) {
-            const float ta = ((st.iconTintColor >> 24) & 0xFF) / 255.f * std::clamp(st.iconTintStrength, 0.f, 1.f);
-            const float tr = (st.iconTintColor & 0xFF) / 255.f;
-            const float tg = ((st.iconTintColor >> 8) & 0xFF) / 255.f;
-            const float tb = ((st.iconTintColor >> 16) & 0xFF) / 255.f;
-            r = 1.f - ta + tr * ta;
-            g = 1.f - ta + tg * ta;
-            b = 1.f - ta + tb * ta;
-        }
-
-        if (st.iconSaturation < 255) {
-            const float sat = st.iconSaturation / 255.f;
-            const float gray = r * 0.299f + g * 0.587f + b * 0.114f;
-            r = std::lerp(gray, r, sat);
-            g = std::lerp(gray, g, sat);
-            b = std::lerp(gray, b, sat);
-        }
-
-        const float bri = st.iconBrightness / 128.f;
-        r = std::clamp(r * bri, 0.f, 1.f);
-        g = std::clamp(g * bri, 0.f, 1.f);
-        b = std::clamp(b * bri, 0.f, 1.f);
-
-        return IM_COL32(static_cast<int>(r * 255.f), static_cast<int>(g * 255.f), static_cast<int>(b * 255.f),
-                        static_cast<int>(alpha * 255.f));
+        return IM_COL32(255, 255, 255, static_cast<int>(alpha * 255.f));
     }
 
     void PathSlotShape(ImDrawList* dl, ImVec2 center, float r) {
@@ -560,6 +532,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
     static void DrawSlotContent(ImDrawList* dl, ImVec2 center, float r, bool isActive, RE::SpellItem const* rSpell,
                                 RE::SpellItem const* lSpell, RE::FormID shoutFormID, bool forceOffset, float alphaMul) {
         const auto& st = Style();
+        TextureManager::UpdateIconColorGrading();
 
         if (st.useTextureForSlotBg) {
             const bool isEmpty = (!rSpell && !lSpell && !shoutFormID);

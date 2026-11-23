@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "Config/StyleConfig.h"
 #include "PCH.h"
@@ -41,10 +42,15 @@ namespace IntegratedMagic {
             std::int32_t width{0};
             std::int32_t height{0};
             int loadedSize{0};
+            std::vector<unsigned char> sourcePixels;
             bool valid() const noexcept { return texture != nullptr; }
         };
 
         static void Init();
+
+        // Recolors spell icons only when an Icons setting changes. The bitmap path is necessary for saturation,
+        // which cannot be applied to a textured image through ImGui's single vertex color.
+        static void UpdateIconColorGrading();
 
         static const Image& GetSpellIcon(const RE::SpellItem* spell);
         static const Image& GetIconForForm(RE::FormID formID);
@@ -56,6 +62,8 @@ namespace IntegratedMagic {
 
     private:
         static bool LoadSVG(const char* path, Image& out, int targetSize = 0);
+        static void UpdateImageColorGrading(Image& image, std::uint32_t tintColor, std::uint8_t saturation,
+                                            std::uint8_t brightness, float tintStrength);
 
         static inline std::map<std::int32_t, Image> icons_;
 

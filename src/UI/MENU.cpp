@@ -808,6 +808,7 @@ namespace {
             }
 
             ImGuiMCP::Spacing();
+            // The alpha is the tint amount (alpha 0 = no tint, the default), scaled by Tint Strength.
             colorEdit(S::Get("HUD_Icon_TintColor", "Tint Color##icontintcolor").c_str(), st.iconTintColor);
 
             ImGuiMCP::Spacing();
