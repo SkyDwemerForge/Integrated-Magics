@@ -139,13 +139,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             if (!fx || !fx->baseEffect) return SchoolGlow(RE::ActorValue::kNone);
             auto av = fx->baseEffect->GetMagickSkill();
             if (av == RE::ActorValue::kNone) av = fx->baseEffect->data.primaryAV;
-            return SchoolPalette(av);
-        }
-
-        inline float DynamicRingRadius(int n, float slotR, float baseR, float gap = 8.f) {
-            if (n <= 1) return baseR;
-            const float minR = (slotR + gap * 0.5f) / std::sin(kPI / static_cast<float>(n));
-            return std::max(baseR, minR);
+            return SchoolGlow(av);
         }
 
         ImVec2 ComputeHudCenter(const ImGuiIO& io, ImVec2 halfSize) {
@@ -953,7 +947,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
         const float scalePad = (SlotAnimator::MaxPossibleScale() - 1.f) * st.slotRadius + kGlowPad;
         const LayoutVec2 baseHalf =
-            SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.ringRadius, st.slotSpacing, st.gridColumns);
+            SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.gridColumns);
 
         // The slot layout alone determines the HUD anchor. Spell labels use a full-screen clip rect and may extend
         // past the display edge, so changing their padding or font size never moves the slots themselves.
@@ -964,7 +958,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         const ImVec2 hudOrigin = ComputeHudCenter(fakeIo, {stableHalf.x, stableHalf.y});
 
         LayoutVec2 relPos[SlotLayout::kMaxSlots]{};
-        SlotLayout::Compute(st.hudLayout, n, st.slotRadius, st.ringRadius, st.slotSpacing, st.gridColumns, relPos);
+        SlotLayout::Compute(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.gridColumns, relPos);
 
         float slotScale[SlotLayout::kMaxSlots]{};
         float slotRadiusFinal[SlotLayout::kMaxSlots]{};

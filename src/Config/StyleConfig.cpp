@@ -164,9 +164,7 @@ namespace IntegratedMagic {
         }
 
         slotRadius = GetFloat(ini, "HUD", "SlotRadius", slotRadius);
-        ringRadius = GetFloat(ini, "HUD", "RingRadius", ringRadius);
         popupSlotRadius = GetFloat(ini, "Popup", "SlotRadius", popupSlotRadius);
-        popupRingRadius = GetFloat(ini, "Popup", "RingRadius", popupRingRadius);
         popupSlotGap = GetFloat(ini, "Popup", "SlotGap", popupSlotGap);
         popupLayout = GetLayout(ini, "Popup", "Layout", popupLayout);
         popupOffsetX = GetFloat(ini, "Popup", "OffsetX", popupOffsetX);
@@ -376,7 +374,6 @@ namespace IntegratedMagic {
         setBool("Font", "RangeGreek", font.rangeGreek);
 
         setFloat("HUD", "SlotRadius", slotRadius);
-        setFloat("HUD", "RingRadius", ringRadius);
         setFloat("HUD", "SlotActiveScale", slotActiveScale);
         setFloat("HUD", "SlotModifierScale", slotModifierScale);
         setFloat("HUD", "SlotNeighborScale", slotNeighborScale);
@@ -414,8 +411,10 @@ namespace IntegratedMagic {
         setFloat("HUD", "ButtonLabelFadeTime", buttonLabelFadeTime);
 
         setFloat("Popup", "SlotRadius", popupSlotRadius);
-        setFloat("Popup", "RingRadius", popupRingRadius);
         setFloat("Popup", "SlotGap", popupSlotGap);
+        // Ring R was removed: the circular ring radius comes from the spacing / gap alone. Drop the old keys.
+        ini.Delete("HUD", "RingRadius");
+        ini.Delete("Popup", "RingRadius");
         setFloat("Popup", "ModeWidgetWidth", modeWidgetW);
         setU8("Popup", "OverlayAlpha", overlayAlpha);
         ini.SetValue("Popup", "Layout", kLayoutNames[static_cast<int>(popupLayout)]);

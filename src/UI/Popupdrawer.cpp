@@ -319,15 +319,9 @@ namespace IntegratedMagic::HUD::PopupDrawer {
 
         const int n = std::min(v.slotCount, static_cast<int>(v.slots.size()));
         const auto& st = Style();
-        const float dynPopupR = [&] {
-            const float minR =
-                n > 1 ? (st.popupSlotRadius + st.popupSlotGap * 0.5f) / std::sin(kPI / static_cast<float>(n))
-                      : st.popupRingRadius;
-            return std::max(st.popupRingRadius, minR);
-        }();
-
+        // In the circular layout the gap alone sets the ring radius (SlotLayout::CircularRadius).
         const LayoutVec2 bh =
-            SlotLayout::BoundingHalf(st.popupLayout, n, st.popupSlotRadius, dynPopupR, st.popupSlotGap, st.gridColumns);
+            SlotLayout::BoundingHalf(st.popupLayout, n, st.popupSlotRadius, st.popupSlotGap, st.gridColumns);
         // The name reserve is measured with the spell name font (spec 011). Unconditional pair.
         ImGui::PushFont(FontLoader::SpellNameFont());
         const float textReserve =
@@ -343,7 +337,7 @@ namespace IntegratedMagic::HUD::PopupDrawer {
         const ImVec2 ringCenter = {displaySize.x * 0.5f + st.popupOffsetX, displaySize.y * 0.5f + st.popupOffsetY};
 
         LayoutVec2 relPos[SlotLayout::kMaxSlots]{};
-        SlotLayout::Compute(st.popupLayout, n, st.popupSlotRadius, dynPopupR, st.popupSlotGap, st.gridColumns, relPos);
+        SlotLayout::Compute(st.popupLayout, n, st.popupSlotRadius, st.popupSlotGap, st.gridColumns, relPos);
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});

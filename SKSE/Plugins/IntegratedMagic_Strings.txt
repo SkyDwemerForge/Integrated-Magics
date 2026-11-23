@@ -147,7 +147,6 @@ HUD_Layout_Vertical=Vertical
 HUD_Layout_Grid=Grid
 HUD_Spacing_Label=Spacing##slotspacing
 HUD_Columns_Label=Columns##gridcols
-HUD_RingRadius_Label=Ring R##ringradius
 
 # Position
 HUD_Section_Position=Position
@@ -200,7 +199,6 @@ HUD_TextShadow_OffsetY=Offset Y##textshadowoy
 HUD_Section_Popup=Popup
 HUD_PopupLayout_Label=Layout##popuplayout
 HUD_PopupSlotR_Label=Slot R##popupslotradius
-HUD_PopupRingR_Label=Ring R##popupringradius
 HUD_PopupGap_Label=Gap##popupslotgap
 HUD_ModeWidgetW_Label=Widget W##modewidgetw
 HUD_OverlayAlpha_Label=Overlay Alpha##overlayalpha

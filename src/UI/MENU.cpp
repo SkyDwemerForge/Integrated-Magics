@@ -645,15 +645,6 @@ namespace {
                         dirty = true;
                     }
                 }
-                if (st.hudLayout == LT::Circular) {
-                    ImGuiMCP::SetNextItemWidth(150.f);
-                    float rr = st.ringRadius;
-                    if (ImGuiMCP::InputFloat(S::Get("HUD_RingRadius_Label", "Ring R##ringradius").c_str(), &rr, 1.f,
-                                             5.f, "%.1f")) {
-                        st.ringRadius = rr;
-                        dirty = true;
-                    }
-                }
             }
 
             ImGuiMCP::Spacing();
@@ -902,13 +893,6 @@ namespace {
                 if (float psr = st.popupSlotRadius; ImGuiMCP::InputFloat(
                         S::Get("HUD_PopupSlotR_Label", "Slot R##popupslotradius").c_str(), &psr, 1.f, 5.f, "%.0f")) {
                     st.popupSlotRadius = std::max(1.f, psr);
-                    dirty = true;
-                }
-                ImGuiMCP::SameLine();
-                ImGuiMCP::SetNextItemWidth(150.f);
-                if (float prr = st.popupRingRadius; ImGuiMCP::InputFloat(
-                        S::Get("HUD_PopupRingR_Label", "Ring R##popupringradius").c_str(), &prr, 1.f, 5.f, "%.0f")) {
-                    st.popupRingRadius = std::max(1.f, prr);
                     dirty = true;
                 }
                 ImGuiMCP::SameLine();

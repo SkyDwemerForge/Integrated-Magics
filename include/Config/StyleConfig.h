@@ -104,9 +104,7 @@ namespace IntegratedMagic {
         FontConfig font;
         SlotShapeConfig slotShape;
         float slotRadius = 32.f;
-        float ringRadius = 54.f;
         float popupSlotRadius = 48.f;
-        float popupRingRadius = 90.f;
         float popupSlotGap = 24.f;
         HudLayoutType popupLayout = HudLayoutType::Circular;
         float modeWidgetW = 58.f;
