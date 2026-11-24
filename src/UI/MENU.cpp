@@ -14,6 +14,8 @@
 #include "PCH.h"
 #include "SKSEMenuFramework.h"
 #include "Shared/CaptureState.h"
+#include "Shared/SpellCooldownLimits.h"
+#include "Shared/SpellLevel.h"
 #include "Shared/SpellType.h"
 #include "UI/CaptureInputGuard.h"
 #include "UI/HudManager.h"
@@ -1328,6 +1330,83 @@ namespace {
         }
     }
 
+    // Spell cooldowns (spec 012, contract §2): the patch checkbox, the type x level table and the file hint.
+    void DrawSpellCooldownsPatch(IntegratedMagic::MagicConfig& cfg, bool& dirty) {
+        namespace S = IntegratedMagic::Strings;
+
+        if (bool v = cfg.spellCooldownsPatch;
+            ImGuiMCP::Checkbox(S::Get("Item_SpellCooldowns", "Spell cooldowns").c_str(), &v)) {
+            cfg.spellCooldownsPatch = v;
+            dirty = true;
+        }
+        if (ImGuiMCP::IsItemHovered()) {
+            ImGuiMCP::SetTooltip(
+                "%s", S::Get("Tooltip_SpellCooldowns",
+                             "When enabled, a spell cast from a slot cannot be cast from any slot again until its\n"
+                             "cooldown ends.\n"
+                             "The time comes from the table below, or from SpellCooldowns.txt for listed spells.\n"
+                             "Shouts and powers keep the game's own cooldowns.")
+                          .c_str());
+        }
+
+        struct RowLabel {
+            const char* key;
+            const char* fallback;
+        };
+        static constexpr std::array<RowLabel, IntegratedMagic::kCooldownTypeCount> kRows{{
+            {"SpellType_Concentration", "Concentration"},
+            {"SpellType_Cast", "Cast"},
+            {"SpellType_Bound", "Bound weapon"},
+        }};
+        static constexpr std::array<RowLabel, IntegratedMagic::kSpellLevelCount> kLevels{{
+            {"SpellLevel_Novice", "Novice"},
+            {"SpellLevel_Apprentice", "Apprentice"},
+            {"SpellLevel_Adept", "Adept"},
+            {"SpellLevel_Expert", "Expert"},
+            {"SpellLevel_Master", "Master"},
+        }};
+
+        // Unconditional pair (CLAUDE.md, SKSE menu pair rule).
+        ImGuiMCP::BeginDisabled(!cfg.spellCooldownsPatch);
+        if (const ImGuiMCP::ImGuiTableFlags kTableFlags =
+                ImGuiMCP::ImGuiTableFlags_BordersOuter | ImGuiMCP::ImGuiTableFlags_BordersInnerV |
+                ImGuiMCP::ImGuiTableFlags_RowBg | ImGuiMCP::ImGuiTableFlags_SizingFixedFit;
+            ImGuiMCP::BeginTable("##SpellCooldowns", 1 + static_cast<int>(IntegratedMagic::kSpellLevelCount),
+                                 kTableFlags)) {
+            ImGuiMCP::TableSetupColumn("##type", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 110.0f);
+            for (const auto& lv : kLevels) {
+                ImGuiMCP::TableSetupColumn(S::Get(lv.key, lv.fallback).c_str(),
+                                           ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 120.0f);
+            }
+            ImGuiMCP::TableHeadersRow();
+
+            for (std::size_t t = 0; t < IntegratedMagic::kCooldownTypeCount; ++t) {
+                ImGuiMCP::PushID(static_cast<int>(t));
+                ImGuiMCP::TableNextRow();
+                ImGuiMCP::TableSetColumnIndex(0);
+                ImGuiMCP::AlignTextToFramePadding();
+                ImGuiMCP::TextUnformatted(S::Get(kRows[t].key, kRows[t].fallback).c_str());
+
+                for (std::size_t l = 0; l < IntegratedMagic::kSpellLevelCount; ++l) {
+                    ImGuiMCP::TableSetColumnIndex(static_cast<int>(l) + 1);
+                    ImGuiMCP::PushID(static_cast<int>(l));
+                    ImGuiMCP::SetNextItemWidth(-1.0f);
+                    if (float v = cfg.spellCooldownSecs[t][l]; ImGuiMCP::InputFloat("##cd", &v, 0.5f, 5.0f, "%.1f s")) {
+                        cfg.spellCooldownSecs[t][l] = IntegratedMagic::NormalizeSpellCooldownSecs(v);
+                        dirty = true;
+                    }
+                    ImGuiMCP::PopID();
+                }
+                ImGuiMCP::PopID();
+            }
+            ImGuiMCP::EndTable();
+        }
+        ImGuiMCP::TextDisabled("%s", S::Get("Hint_SpellCooldownsFile",
+                                            "Per-spell values: SpellCooldowns.txt (see SpellCooldowns.example.txt)")
+                                         .c_str());
+        ImGuiMCP::EndDisabled();
+    }
+
     void DrawPatchesTab(IntegratedMagic::MagicConfig& cfg, bool& dirty) {
         if (bool v1 = cfg.skipEquipAnimationPatch; ImGuiMCP::Checkbox(
                 IntegratedMagic::Strings::Get("Item_SkipEquipAnim", "Skip equip animation").c_str(), &v1)) {
@@ -1402,6 +1481,8 @@ namespace {
                                      "Concentration spells are not affected.")
                                      .c_str());
         }
+
+        DrawSpellCooldownsPatch(cfg, dirty);
     }
 }
 
