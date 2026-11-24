@@ -85,6 +85,8 @@ Call-site hooks (`Hook::stl::write_call` / `write_jmp` in `extern/Detours/HookUt
 | `IntegratedMagic::Config::MagicConfigAdapter::Get()` | Config read/write |
 | `IntegratedMagic::SaveSpellDB::Get()` | Per-save slot assignments |
 | `IntegratedMagic::SpellSettingsDB::Get()` | Global per-spell activation mode settings |
+| `IntegratedMagic::SpellCooldowns::Get()` | Running spell cooldowns, keyed by spell (spec 012) |
+| `IntegratedMagic::SpellCooldownFile::Get()` | Per-spell cooldown values from `SpellCooldowns.txt` (spec 012) |
 
 > **Note:** Spell assignment is done via free functions in `IntegratedMagic::MagicAssign` (see `include/Shared/AssignService.h`): `ComputeSpellAssignment`, `ComputeShoutAssignment`, `ComputeClearHand`, `ComputeClearShout`. These are not a singleton.
 
@@ -150,6 +152,7 @@ DXGIPresentHook → HudManager::DrawHudFrame()
 - `needsManualFireInKReady` — cast was confirmed externally without a synthetic hold; fire via stopAttack from kReady
 - `chargeSkipped` — Skip Channeling forced this hand's charge in the current attempt. An interruption while set is a real failure (finish + finalize, no retry), never "spurious". Reset by `FinishHand`, `RequestAutoAttackStart`, the post-cast spurious branch and every value reset of `HandMode`
 - `skipMagickaOwed` — Skip Channeling: the charge cost the game did not drain because the charge was skipped. Set with `chargeSkipped`, paid by `OnSpellFired` (`SpellFiredResult::magickaToDrain`), and reset in the same places as `chargeSkipped`, so a failed attempt costs nothing extra
+- `cooldownStreamID` / `cooldownStreamSlot` — spell cooldowns (spec 012): the concentration spell streaming from this hand's slot, and its slot. Set at `StartCastImpl`, ended by the caster poll (`OnCooldownStreamEnded`), and flushed (cooldown started, no hand rule) by `FinishHand` and by every `ResetHandMode`
 - `startRequestSecs` — time spent in `StartRequested` before timing out and retrying
 - `startFailSecs` — total time the current attempt has spent without a stable cast. Restarts do not reset it; `RequestAutoAttackStart`, `FinishHand`, every `HandMode` reset and a cast lasting `kSpuriousInterruptWindowSecs` (0.2 s) do. At `kMaxCastStartSecs` (1.0 s) the session ends (spec 005)
 - `equipAnimGraceSecs` / `equipAnimGraceActive` — drawn activation only: time the game spent playing its equip/draw animation (`IsEquipping`), which goes here instead of `startFailSecs`, at most `kMaxEquipAnimGraceSecs` (2.0 s). Reset wherever `startFailSecs` is (spec 007)
@@ -215,6 +218,31 @@ For `Automatic` (and `Hold` with `wantAutoAttack`), the plugin drives the cast v
    - **Real interruption** (cast longer than `kSpuriousInterruptWindowSecs`): `OnCasterInterrupt` calls `FinishAndFinalize` for the hand, and for its dual-cast partner. That is `FinishHand` + `ScheduleSpellFireFinalize`, so the session ends and the gear comes back once nothing is left. Before spec 005 the hand was only finished, and the slot stayed active until the 30 s timeout (Automatic) or the hotkey release (Hold). Log: `OnCasterInterrupt: hand=<..> real interrupt -> finish + finalize session`.
 3. **WaitingChargeRelease** — charge detected as complete. Attack button released UP. Spell fires.
 4. **Done** — `OnSpellFired` received; `FinishHand` called; session exits.
+
+---
+
+## Spell cooldowns (spec 012)
+
+An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a slot is blocked in every slot for its cooldown. Shouts and powers keep the game's own cooldowns (`SlotCooldownTracker`). See `specs/012-spell-cooldowns/`.
+
+- **The release** (`SpellSystemController::OnCastStarted` → `NoteSpellRelease`, after the original `StartCastImpl` ran):
+  - **Cast and Bound spells**: released at `StartCastImpl` → `MagicState::OnSpellReleased`.
+  - **Concentration spells**: `StartCastImpl` sets the hand's stream watch (`BeginCooldownStream`). `UpdateSpellCooldowns` polls the hand's caster each frame; once it no longer streams that spell (not `kCasting`, or another spell), `OnCooldownStreamEnded` releases it. If the hand ends first, `FinishHand` / `ResetHandMode` flush the watch and start the cooldown there.
+  - **Attribution** (`AttributeRelease`): only the active session's spell in that hand counts. A two-handed spell (stored in the slot's left entry) reported on the other caster is counted on its session hand. Casting outside the plugin never starts a cooldown.
+- **The value** (`MagicConfigAdapter::ResolveCooldown`, read at the release): the `SpellCooldowns.txt` entry, else the `[SpellCooldowns]` table cell of `DetectSpellType` × `DetectSpellLevel` (the costliest effect's minimum skill: <25 Novice, 25–49 Apprentice, 50–74 Adept, 75–99 Expert, ≥100 Master), 0 for powers and shouts. A cooldown already running keeps its time, so a dual cast starts one.
+- **The hand rule** (`ApplyCooldownHandRule`, cooldown above 0, the session still on that spell in that hand):
+
+  | Mode | Action |
+  |---|---|
+  | Hold without auto-attack, Press | `FinishAndFinalize(hand)`; both hands in dual cast |
+  | Automatic, Hold with auto-attack | none: they already end after this cast |
+  | A skipped charge still owed (`chargeSkipped && skipMagickaOwed > 0`, either dual hand) | none at the release: `OnSpellFired`'s `pressActive` branch applies it after the drain |
+
+- **The gate** (`OnSlotPressed`): right after the "active slot pressed again" branch, so a Press session can still be turned off; a slot whose `SlotSpellCooldown` is on cooldown ignores the press (no gear change, no exit). Shout slots are never checked.
+- **The clock** (`UpdateSpellCooldowns`, first in `SpellSystemController::OnFrame`): ticks only while `!UI::GameIsPaused()`.
+- **The clears** (`ClearSpellCooldowns`: drop the watches, then `SpellCooldowns::Clear()`): `kPostLoadGame`, `kNewGame`, `NotifyLoadGame` (`TESLoadGameEvent`, which drops the watches before its `ForceExit`), and the first frame the patch is seen off.
+- **The look**: `HudController` fills `onCooldown` / `cooldownProgress` of spell slots from `SlotSpellCooldown` (the spell that ends last), and `justFinishedCooldown` on the on → off edge; a change of `SpellCooldowns::ClearCount()` resets that edge, so a clear never pulses. The popup passes the cooldown to `DrawSlotVisual` only while the patch is on.
+- **Logs** (`[Cooldown]`, debug): `release`, `stream start|end|flushed`, `release ignored`, `start`, `none`, `already running`, `hand=<L|R> mode=<Hold|Press> released with cooldown -> finish + finalize[ (dual)][ (after fire)]`, `charge skipped -> hand rule after the fire`, `end`, `slot=<s> press REFUSED`, `cleared (<reason>)`. Always on: the file summary `[Cooldown] file: <k> spell cooldown(s) loaded, <s> line(s) skipped (<path>)` and one warning per bad line.
 
 ---
 
@@ -334,6 +362,7 @@ For `Automatic` (and `Hold` with `wantAutoAttack`), the plugin drives the cast v
 - `skipEquipAnimationOnReturnPatch` — same, applied when restoring equipment
 - `requireExclusiveHotkeyPatch` — exclusive hotkey detection (see Input system)
 - `pressBothAtSamePatch` — simultaneous key window detection (see Input system)
+- `spellCooldownsPatch` — spell cooldowns (spec 012): a spell released from a slot is blocked from slots for its cooldown (see [Spell cooldowns](#spell-cooldowns-spec-012))
 - `skipChannelingPatch` — instantly completes the charge of `Cast` / `Bound` spells cast automatically (Automatic, or Press with auto-attack) via `MagicAction::ForceChargeComplete`; the part of the cost the skipped charge did not drain is charged after the spell fires (`MagicAction::DrainMagicka`), so the total equals the vanilla cost
 
 **`include/Config/Ports/`** — sub-configs: `InputBindings`, `SlotAssignments`, `SpellSettings`, `HudSettings`, `PatchSettings`.
@@ -343,6 +372,10 @@ For `Automatic` (and `Hold` with `wantAutoAttack`), the plugin drives the cast v
 **`include/Persistence/SpellSettingsDB.h`** — global activation mode settings per spell `FormID`. Persists across saves.
 
 **`include/Persistence/Slots.h`** — API to read/write slot assignments (used by both config and persistence layers).
+
+**Spell cooldown values** (spec 012):
+- **The table**: `MagicConfig::spellCooldownSecs[3][5]` (Concentration, Cast, Bound × Novice … Master), `IntegratedMagic.ini` `[SpellCooldowns]`, keys `<Type>_<Level>` (`Cast_Adept`), 0–600 s rounded to 0.5 on load and edit (`NormalizeSpellCooldownSecs`). Read through `ICooldownSettings` (`include/Config/Ports/CooldownSettings.h`). Edited in the Patches tab.
+- **The file**: `SKSE/Plugins/IntegratedMagics/SpellCooldowns.txt` (`include/Persistence/SpellCooldownFile.h`), read once at `kDataLoaded`, never written. Lines `<plugin>|<local form ID> = <seconds>` (`__` also accepted, split at the last separator), resolved with `TESDataHandler::LookupForm`. Only `SpellCooldowns.example.txt` ships. Format: `specs/012-spell-cooldowns/contracts/cooldown-file.md`.
 
 Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`).
 
@@ -430,6 +463,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 | Save/load slot assignments | `include/Persistence/SaveSpellDB.h`, `src/Persistence/SaveSpellDB.cpp` |
 | Global spell settings (mode, auto-attack) | `include/Persistence/SpellSettingsDB.h` |
 | Slot fails with weapons drawn and a weapon or shield in a hand (draw restarts, `cast did not start`) | `src/Domain/MagicStatePump.cpp` (`PumpCastPhase` equip-animation pause, `PumpAutomatic` retry bound), `include/Shared/HandDiagnostics.h`. Check the `Activation hands:` / `Press hands:` lines first (`eq=1/0` = the game's equip animation is playing). See `specs/007-fix-drawn-weapon-cast/` |
+| A spell goes on cooldown wrongly, never does, or a slot stays blocked (spell cooldowns) | `src/Domain/SpellCooldowns.cpp`, `src/Domain/MagicStatePump.cpp` (`OnSpellReleased`, `ApplyCooldownHandRule`, the stream API, `OnSpellFired` `pressActive` branch), `src/Domain/MagicStateSlot.cpp` (gate, `FinishHand` flush), `src/Application/SpellSystemController.cpp` (`NoteSpellRelease`, `UpdateSpellCooldowns`, `ClearSpellCooldowns`), `src/Config/ConfigAdapter.cpp` (`ResolveCooldown`), `src/Persistence/SpellCooldownFile.cpp`. Check the `[Cooldown]` lines first (`specs/012-spell-cooldowns/`) |
 | The debug build fails to load (`fatal error occurred while loading plugin`), or another start-up fault | `src/plugin.cpp` (`LoadPlugin`, the load fault report), `src/Hooks.cpp`. Check the last `[Startup]` / `[Hooks] installing` line and the `[Startup] load fault:` lines first. A `game module base=0x0` means a static object reached the game at DLL load. See `specs/010-fix-debug-build-define/` (research R7) |
 
 ---
@@ -471,4 +505,6 @@ Key prefixes in logs:
 - `RestoreContext` is only valid while `_session.active`. Cleared by `ResetSessionState()`.
 - Never call `MagicState::OnSlotPressed` while `_inSlotSetup = true` (re-entrant guard).
 - No namespace-scope or static-member object may call into the game at DLL load: no `RE::BSFixedString`, `REL::Relocation` or `GetSingleton()` in a global initializer. Use a function-local static, which is built on first use. In Debug, CommonLib's `REL::Module::_instance` is constructed after the plugin's static objects, and that resets the module base to 0 for every later address (spec 010, research R7).
+- Every value reset of a `HandMode` goes through `ResetHandMode`, never `_left = {}` / `_right = {}` directly, and `FinishHand` flushes the stream watch: a concentration stream still running when its hand ends starts its cooldown there, and no watch survives into the next session (spec 012).
+- With Skip Channeling, the spell cooldown hand rule never finishes a hand whose skipped charge is still owed; `OnSpellFired` applies it after the drain (spec 012).
 - In dual-cast mode (`_session.isDualCasting`), both hands must always restart DOWN together. Any UP dispatched for one hand must be paired with an UP for the other in the same frame so both go DOWN on the next frame — otherwise the game's behavior machine exits dual-cast and fires individual casts.
