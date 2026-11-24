@@ -7,6 +7,8 @@
 #include <utility>
 
 #include "Config/Limits.h"
+#include "Shared/SpellCooldownLimits.h"
+#include "Shared/SpellLevel.h"
 #include "Shared/SpellType.h"
 
 namespace IntegratedMagic {
@@ -36,6 +38,10 @@ namespace IntegratedMagic {
         std::array<SpellTypeDefaults, static_cast<std::size_t>(std::to_underlying(SpellType::Shout)) + 1>
             spellTypeDefaults{};
 
+        // Spell cooldowns (spec 012): seconds per cast type (CooldownTypeIndex) and level, [SpellCooldowns].
+        std::array<std::array<float, kSpellLevelCount>, kCooldownTypeCount> spellCooldownSecs{
+            kDefaultSpellCooldownSecs};
+
         std::byte hudVisibilityFlags{static_cast<std::byte>(std::to_underlying(HudVisibilityFlag::Always))};
 
         bool skipEquipAnimationPatch{false};
@@ -43,6 +49,7 @@ namespace IntegratedMagic {
         bool requireExclusiveHotkeyPatch{false};
         bool pressBothAtSamePatch{false};
         bool skipChannelingPatch{false};
+        bool spellCooldownsPatch{false};
 
         int modifierKeyboardPosition{0};
         int modifierGamepadPosition{0};

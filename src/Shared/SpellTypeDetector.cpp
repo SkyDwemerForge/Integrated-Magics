@@ -27,4 +27,11 @@ namespace IntegratedMagic {
 
         return SpellType::Cast;
     }
+
+    SpellLevel DetectSpellLevel(const RE::MagicItem* spell) {
+        if (!spell) return SpellLevel::Novice;
+        const auto* effect = spell->GetCostliestEffectItem();
+        if (!effect || !effect->baseEffect) return SpellLevel::Novice;
+        return SpellLevelFromMinimumSkill(static_cast<int>(effect->baseEffect->GetMinimumSkillLevel()));
+    }
 }

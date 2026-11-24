@@ -32,6 +32,8 @@ namespace Application {
         void OnCastStarted(RE::MagicSystem::CastingSource src, RE::MagicItem* spell,
                            RE::MagicSystem::CastingType type) const;
         void OnCastInterrupted(RE::MagicSystem::CastingSource src, RE::MagicItem* spell, bool depleteEnergy) const;
+        // Spell cooldowns (spec 012): drops the stream watches and every running cooldown (load, new game, patch off).
+        void ClearSpellCooldowns(std::string_view reason) const;
 
     private:
         SpellSystemController() = default;
@@ -45,6 +47,10 @@ namespace Application {
         // Synthetic press for a hand; first releases any attack/block button the game sees held by the player
         // (spec 005, R5).
         void DispatchAttackPress(IntegratedMagic::Hand hand) const;
+        // Spell cooldowns (spec 012, R2, R7): the clock, the concentration stream watches and the patch-off clear.
+        void UpdateSpellCooldowns(float dt) const;
+        void NoteSpellRelease(IntegratedMagic::Hand hand, RE::MagicItem* spell,
+                              RE::MagicSystem::CastingType type) const;
     };
 
 }

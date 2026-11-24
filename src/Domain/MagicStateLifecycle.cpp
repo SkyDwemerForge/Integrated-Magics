@@ -82,8 +82,8 @@ namespace IntegratedMagic {
         _session.activeSlot = slot;
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
-        _left = {};
-        _right = {};
+        ResetHandMode(Hand::Left);
+        ResetHandMode(Hand::Right);
         _aa.Reset();
         _shout.Reset();
         _session.activeTimeoutSecs = 0.f;
@@ -378,8 +378,8 @@ namespace IntegratedMagic {
 
             _session.active = false;
             _session.activeSlot = -1;
-            _left = {};
-            _right = {};
+            ResetHandMode(Hand::Left);
+            ResetHandMode(Hand::Right);
 
             _restore.dirtyShout = true;
             result.waitForPowerRestore = true;
@@ -436,8 +436,8 @@ namespace IntegratedMagic {
         _session.isDualCasting = false;
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
-        _left = {};
-        _right = {};
+        ResetHandMode(Hand::Left);
+        ResetHandMode(Hand::Right);
         _aa.Reset();
         _shout.Reset();
         _restore.pendingPowerRestore = false;

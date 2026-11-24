@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <format>
 #include <utility>
 
 #include "Config/ConfigAdapter.h"
@@ -9,6 +10,7 @@
 #include "Shared/Hand.h"
 #include "Shared/HandDiagnostics.h"
 #include "Shared/InventoryUtil.h"
+#include "Shared/SpellCooldownLimits.h"
 #include "Shared/SpellTypeDetector.h"
 
 namespace IntegratedMagic {
@@ -629,6 +631,38 @@ namespace IntegratedMagic {
             hm.chargeComplete = false;
             hm.waitingChargeComplete = false;
             hm.autoCastPhase = AutoCastPhase::Done;
+
+            // Spell cooldowns (spec 012, R4): the hand rule waited for this fire so the skipped charge's cost was taken
+            // into magickaToDrain above. With a cooldown running for the hand's spell, end the hand now.
+            const auto* sessionSpell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+            if (Config::MagicConfigAdapter::Get().SpellCooldownsEnabled() && sessionSpell &&
+                SpellCooldowns::Get().Get(sessionSpell->GetFormID())) {
+                const bool dual = _session.isDualCasting;
+                if (dual) {
+                    using enum IntegratedMagic::Hand;
+                    if (const float f = FinishHand(Left); f != -1.f)
+                        result.leftAttack = SpellFiredResult::StopHandDispatchIntent{Left, f};
+                    if (const float f = FinishHand(Right); f != -1.f)
+                        result.rightAttack = SpellFiredResult::StopHandDispatchIntent{Right, f};
+                    _session.isDualCasting = false;
+                    result.finalizeLeft = true;
+                    result.finalizeRight = true;
+                } else {
+                    if (const float f = FinishHand(hand); f != -1.f) {
+                        if (IsLeft(hand))
+                            result.leftAttack = SpellFiredResult::StopHandDispatchIntent{hand, f};
+                        else
+                            result.rightAttack = SpellFiredResult::StopHandDispatchIntent{hand, f};
+                    }
+                    if (IsLeft(hand))
+                        result.finalizeLeft = true;
+                    else
+                        result.finalizeRight = true;
+                }
+                MAGIC_DEBUG_LOG(
+                    "[Cooldown] hand={} mode=Press released with cooldown -> finish + finalize{} (after fire)",
+                    IsLeft(hand) ? "L" : "R", dual ? " (dual)" : "");
+            }
             return result;
         }
 
@@ -1084,5 +1118,153 @@ namespace IntegratedMagic {
         else
             result.finishedRight = finished;
         ScheduleSpellFireFinalize(hand);
+    }
+
+    // ---- Spell cooldowns (spec 012) ----
+
+    std::optional<int> MagicState::AttributeRelease(Hand hand, const RE::MagicItem* spell) const {
+        if (!_session.active || !spell) return std::nullopt;
+        const auto* expected = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+        if (!expected || expected->GetFormID() != spell->GetFormID()) return std::nullopt;
+        return _session.activeSlot;
+    }
+
+    bool MagicState::StartSpellCooldown(std::uint32_t spellID, int slot) {
+        auto& cfg = Config::MagicConfigAdapter::Get();
+        if (!cfg.SpellCooldownsEnabled() || spellID == 0) return false;
+
+        const auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(spellID);
+        if (!spell) return false;
+
+        const auto cv = cfg.ResolveCooldown(spell);
+#ifdef MAGIC_DEBUG_LOGGING
+        const std::string from = cv.fromFile ? std::string("file")
+                                             : std::format("table {}/{}", CooldownTypeName(CooldownTypeIndex(cv.type)),
+                                                           SpellLevelName(cv.level));
+#endif
+        if (cv.secs <= 0.f) {
+            MAGIC_DEBUG_LOG("[Cooldown] none: spell={:#010x} '{}' secs=0 from={}", spellID, spell->GetName(), from);
+            return false;
+        }
+
+        auto& store = SpellCooldowns::Get();
+        if (store.Start(spellID, cv.secs, slot)) {
+            MAGIC_DEBUG_LOG("[Cooldown] start: spell={:#010x} '{}' slot={} secs={:.1f} from={}", spellID,
+                            spell->GetName(), slot, cv.secs, from);
+        } else {
+            MAGIC_DEBUG_LOG("[Cooldown] already running: spell={:#010x} remaining={:.1f}s", spellID,
+                            store.Get(spellID) ? store.Get(spellID)->remainingSecs : 0.f);
+        }
+        return true;
+    }
+
+    StateExitResult MagicState::OnSpellReleased(Hand hand, std::uint32_t spellID, int slot) {
+        if (!StartSpellCooldown(spellID, slot)) return {};
+        return ApplyCooldownHandRule(hand, spellID, slot);
+    }
+
+    StateExitResult MagicState::ApplyCooldownHandRule(Hand hand, std::uint32_t spellID, int slot) {
+        StateExitResult result{};
+        if (!_session.active || _session.activeSlot != slot) return result;
+
+        auto& hm = ModeFor(hand);
+        const auto* sessionSpell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+        if (SpellIDOf(sessionSpell) != spellID || hm.finished) return result;
+
+        // Automatic and Hold with auto-attack already end after this cast (OnSpellFired / OnCastStop / CastStop).
+        if (hm.mode == ActivationMode::Automatic || (hm.mode == ActivationMode::Hold && hm.wantAutoAttack))
+            return result;
+
+        // Skip Channeling: finishing now would zero the cost the skipped charge still owes before OnSpellFired drains
+        // it. OnSpellFired applies the rule after the drain (R4).
+        const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
+        const bool owed =
+            (hm.chargeSkipped && hm.skipMagickaOwed > 0.f) ||
+            (_session.isDualCasting && ModeFor(other).chargeSkipped && ModeFor(other).skipMagickaOwed > 0.f);
+        if (owed) {
+            MAGIC_DEBUG_LOG("[Cooldown] hand={} charge skipped -> hand rule after the fire", IsLeft(hand) ? "L" : "R");
+            return result;
+        }
+
+        const bool dual = _session.isDualCasting;
+        CastInterruptResult cr{};
+        FinishAndFinalize(hand, cr);
+        if (dual) {
+            if (!ModeFor(other).finished) FinishAndFinalize(other, cr);
+            _session.isDualCasting = false;
+        }
+        if (cr.finishedLeft != -1.f) result.leftAttack = StopDispatchIntent{cr.finishedLeft};
+        if (cr.finishedRight != -1.f) result.rightAttack = StopDispatchIntent{cr.finishedRight};
+
+        MAGIC_DEBUG_LOG("[Cooldown] hand={} mode={} released with cooldown -> finish + finalize{}",
+                        IsLeft(hand) ? "L" : "R", hm.mode == ActivationMode::Press ? "Press" : "Hold",
+                        dual ? " (dual)" : "");
+        return result;
+    }
+
+    SlotSpellCooldownInfo MagicState::SlotSpellCooldown(int slot) const {
+        SlotSpellCooldownInfo info{};
+        if (!Config::MagicConfigAdapter::Get().SpellCooldownsEnabled() || Slots::IsShoutSlot(slot)) return info;
+
+        const auto& store = SpellCooldowns::Get();
+        if (store.Empty()) return info;
+
+        for (const Hand h : {Hand::Right, Hand::Left}) {
+            const std::uint32_t id = Slots::GetSlotSpell(slot, h);
+            if (id == 0) continue;
+            const auto e = store.Get(id);
+            if (!e) continue;
+            if (!info.onCooldown || e->remainingSecs > info.remainingSecs) {
+                info.onCooldown = true;
+                info.spellID = id;
+                info.remainingSecs = e->remainingSecs;
+                info.totalSecs = e->totalSecs;
+            }
+        }
+        if (info.onCooldown) {
+            info.progress =
+                info.totalSecs > 0.f ? std::clamp(1.f - info.remainingSecs / info.totalSecs, 0.f, 1.f) : 1.f;
+        }
+        return info;
+    }
+
+    void MagicState::BeginCooldownStream(Hand hand, std::uint32_t spellID, int slot) {
+        FlushCooldownStream(hand);
+        auto& hm = ModeFor(hand);
+        hm.cooldownStreamID = spellID;
+        hm.cooldownStreamSlot = slot;
+    }
+
+    std::optional<std::uint32_t> MagicState::CooldownStream(Hand hand) const {
+        const auto id = ModeFor(hand).cooldownStreamID;
+        if (id == 0) return std::nullopt;
+        return id;
+    }
+
+    StateExitResult MagicState::OnCooldownStreamEnded(Hand hand) {
+        auto& hm = ModeFor(hand);
+        const std::uint32_t id = std::exchange(hm.cooldownStreamID, 0u);
+        const int slot = std::exchange(hm.cooldownStreamSlot, -1);
+        if (id == 0) return {};
+        return OnSpellReleased(hand, id, slot);
+    }
+
+    void MagicState::FlushCooldownStream(Hand hand) {
+        auto& hm = ModeFor(hand);
+        if (hm.cooldownStreamID == 0) return;
+        const std::uint32_t id = std::exchange(hm.cooldownStreamID, 0u);
+        const int slot = std::exchange(hm.cooldownStreamSlot, -1);
+        MAGIC_DEBUG_LOG("[Cooldown] stream flushed: hand={} spell={:#010x} (hand ended)", IsLeft(hand) ? "L" : "R", id);
+        StartSpellCooldown(id, slot);
+    }
+
+    int MagicState::DropCooldownStreams() {
+        int n = 0;
+        for (HandMode* hm : {&_left, &_right}) {
+            if (hm->cooldownStreamID != 0) ++n;
+            hm->cooldownStreamID = 0;
+            hm->cooldownStreamSlot = -1;
+        }
+        return n;
     }
 }

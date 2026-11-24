@@ -36,7 +36,7 @@ namespace IntegratedMagic {
             _aa.Secs(hand) = 0.f;
         }
 
-        ModeFor(hand) = {};
+        ResetHandMode(hand);
         ModeFor(hand).finished = true;
         SetModeSpellsFromHand(hand, nullptr);
 
@@ -45,6 +45,9 @@ namespace IntegratedMagic {
 
     float MagicState::FinishHand(Hand hand) {
         MAGIC_DEBUG_LOG("[State] FinishHand: hand={}", IsLeft(hand) ? "Left" : "Right");
+
+        // A concentration stream still watched when its hand ends starts its cooldown here (spec 012, R2).
+        FlushCooldownStream(hand);
 
         auto& hm = ModeFor(hand);
         hm.finished = true;
@@ -141,9 +144,9 @@ namespace IntegratedMagic {
             _shout.finished = false;
             _shout.isPower = (out.shoutForm->As<RE::SpellItem>() != nullptr);
             _shout.powerAutoSecs = 0.f;
-            _left = {};
+            ResetHandMode(Hand::Left);
             _left.finished = true;
-            _right = {};
+            ResetHandMode(Hand::Right);
             _right.finished = true;
             _session.modeSpellLeft = nullptr;
             _session.modeSpellRight = nullptr;
@@ -182,13 +185,13 @@ namespace IntegratedMagic {
             _right.mode = out.rightSettings.mode;
             _right.wantAutoAttack = out.rightSettings.autoAttack;
         } else {
-            _right = {};
+            ResetHandMode(Right);
         }
         if (out.hasLeft) {
             _left.mode = out.leftSettings.mode;
             _left.wantAutoAttack = out.leftSettings.autoAttack;
         } else {
-            _left = {};
+            ResetHandMode(Left);
         }
         return true;
     }
@@ -328,6 +331,14 @@ namespace IntegratedMagic {
             return action;
         }
 
+        // Spell cooldowns (spec 012, R8): a slot with a spell on cooldown ignores the press. After the "active slot
+        // pressed again" branch, so a Press session can still be turned off.
+        if (const auto cd = SlotSpellCooldown(slot); cd.onCooldown) {
+            MAGIC_DEBUG_LOG("[Cooldown] slot={} press REFUSED: spell={:#010x} remaining={:.1f}s/{:.1f}s", slot,
+                            cd.spellID, cd.remainingSecs, cd.totalSecs);
+            return action;
+        }
+
         if (_session.active && slot != _session.activeSlot) {
             if (!CanOverwriteNow()) return action;
 
@@ -391,14 +402,14 @@ namespace IntegratedMagic {
             SetModeSpellsFromHand(Right, e.rightSpell);
             EnterHand(Right, e.rightSettings, action.skipAnim);
         } else {
-            _right = {};
+            ResetHandMode(Right);
         }
 
         if (e.hasLeft) {
             SetModeSpellsFromHand(Left, e.leftSpell);
             EnterHand(Left, e.leftSettings, action.skipAnim);
         } else {
-            _left = {};
+            ResetHandMode(Left);
         }
 
         return action;

@@ -1,0 +1,32 @@
+; Integrated Magic - per-spell cooldowns (example)
+;
+; What it is for:
+;   Give chosen spells their own cooldown. A value here wins over the cooldown table in the SKSE menu
+;   (Integrated Magic -> Patches -> Spell cooldowns). Spells not listed here use the table.
+;   The "Spell cooldowns" patch must be on for any cooldown to apply.
+;
+; How to use it:
+;   Copy this file to SpellCooldowns.txt in this same folder, then edit that copy.
+;   The plugin only reads SpellCooldowns.txt, so mod updates never overwrite your entries.
+;   Changes apply at the next game start.
+;
+; Line format:
+;   <plugin>|<local form ID> = <seconds>     ; optional comment
+;
+;   <plugin>         the plugin file name with its extension (Skyrim.esm, MyMod.esp, Light.esl), any case
+;   separator        '|', or '__' as in the unique icon file names
+;   <local form ID>  hexadecimal, 1 to 8 digits, optional 0x, WITHOUT the load-order prefix
+;   <seconds>        0 to 600, '.' as decimal mark. 0 = this spell is never on cooldown
+;   ';' or '#' start a comment. Blank lines are skipped.
+;
+; Finding a spell's plugin and local form ID:
+;   In the console, type: help "<spell name>" 4
+;   It gives the full form ID. Drop the load-order prefix: the first 2 digits for a regular plugin
+;   (0001C789 -> 01C789), or FE plus the next 3 digits for a light plugin (FE012801 -> 801).
+;
+; Lines with errors are skipped with a warning in IntegratedMagic.log; the other lines still apply.
+;
+; Examples (the IDs only show the syntax; remove the leading ';' to use a line):
+; Skyrim.esm|0001C789 = 20      ; 20 seconds for this spell
+; Skyrim.esm|00012FCD = 0       ; 0 = this spell is never on cooldown
+; Dawnguard.esm__0000A26F = 45  ; the flat icon-name separator works too

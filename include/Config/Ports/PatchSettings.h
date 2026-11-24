@@ -11,5 +11,6 @@ namespace IntegratedMagic::Config {
         [[nodiscard]] virtual bool RequireExclusiveHotkey() const = 0;
         [[nodiscard]] virtual bool PressBothAtSame() const = 0;
         [[nodiscard]] virtual bool SkipChanneling() const = 0;
+        [[nodiscard]] virtual bool SpellCooldownsEnabled() const = 0;
     };
 }

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "Config/Config.h"
+#include "Config/Ports/CooldownSettings.h"
 #include "Config/Ports/HudSettings.h"
 #include "Config/Ports/InputBindings.h"
 #include "Config/Ports/PatchSettings.h"
@@ -17,7 +18,8 @@ namespace IntegratedMagic::Config {
                                      public IInputBindings,
                                      public IHudSettings,
                                      public IPatchSettings,
-                                     public ISpellSettings {
+                                     public ISpellSettings,
+                                     public ICooldownSettings {
     public:
         static MagicConfigAdapter& Get();
 
@@ -46,6 +48,9 @@ namespace IntegratedMagic::Config {
         bool SkipEquipAnimation() const override;
         bool SkipEquipAnimationOnReturn() const override;
         bool SkipChanneling() const override;
+        bool SpellCooldownsEnabled() const override;
+        float SpellCooldownSecs(SpellType type, SpellLevel level) const override;
+        CooldownValue ResolveCooldown(const RE::MagicItem* spell) const override;
         [[nodiscard]] std::optional<SpellSettings> GetSpellSettings(std::uint32_t formID) const override;
         SpellSettings GetOrCreateSpellSettings(std::uint32_t formID, const RE::TESForm* form) override;
         void SetSpellSettings(std::uint32_t formID, const SpellSettings& s) override;
