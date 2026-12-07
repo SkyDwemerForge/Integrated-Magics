@@ -17,8 +17,8 @@ namespace IntegratedMagic {
         static constexpr int kMaxSlots = 64;
         static constexpr float kPI = std::numbers::pi_v<float>;
 
-        static void Compute(HudLayoutType type, int n, float slotRadius, float ringRadius, float spacing,
-                            int gridColumns, LayoutVec2* out) {
+        static void Compute(HudLayoutType type, int n, float slotRadius, float spacing, int gridColumns,
+                            LayoutVec2* out) {
             switch (type) {
                 case HudLayoutType::Horizontal:
                     ComputeLinear(n, slotRadius, spacing, false, out);
@@ -31,13 +31,12 @@ namespace IntegratedMagic {
                     break;
                 case HudLayoutType::Circular:
                 default:
-                    ComputeCircular(n, slotRadius, ringRadius, spacing, out);
+                    ComputeCircular(n, slotRadius, spacing, out);
                     break;
             }
         }
 
-        static LayoutVec2 BoundingHalf(HudLayoutType type, int n, float slotRadius, float ringRadius, float spacing,
-                                       int gridColumns) {
+        static LayoutVec2 BoundingHalf(HudLayoutType type, int n, float slotRadius, float spacing, int gridColumns) {
             switch (type) {
                 case HudLayoutType::Horizontal:
                     return {LinearExtent(n, slotRadius, spacing) * 0.5f, slotRadius};
@@ -51,7 +50,7 @@ namespace IntegratedMagic {
                 }
                 case HudLayoutType::Circular:
                 default: {
-                    const float r = CircularRadius(n, slotRadius, ringRadius, spacing);
+                    const float r = CircularRadius(n, slotRadius, spacing);
                     return {r + slotRadius, r + slotRadius};
                 }
             }
@@ -59,10 +58,11 @@ namespace IntegratedMagic {
 
         static bool HasCenter(HudLayoutType type) noexcept { return type == HudLayoutType::Circular; }
 
-        static float CircularRadius(int n, float slotRadius, float baseR, float gap = 0.f) {
-            if (n <= 1) return baseR;
-            const float minR = (slotRadius + gap * 0.5f) / std::sin(kPI / static_cast<float>(n));
-            return (gap >= 0.f) ? std::max(baseR, minR) : minR;
+        // The ring radius at which neighboring slots are exactly `gap` apart. The spacing alone sets it: there is no
+        // separate ring radius setting. A single slot sits at the center.
+        static float CircularRadius(int n, float slotRadius, float gap) {
+            if (n <= 1) return 0.f;
+            return std::max(0.f, (slotRadius + gap * 0.5f) / std::sin(kPI / static_cast<float>(n)));
         }
 
     private:
@@ -70,8 +70,8 @@ namespace IntegratedMagic {
             return count * slotRadius * 2.f + (count - 1) * spacing;
         }
 
-        static void ComputeCircular(int n, float slotRadius, float ringRadius, float spacing, LayoutVec2* out) {
-            const float r = CircularRadius(n, slotRadius, ringRadius, spacing);
+        static void ComputeCircular(int n, float slotRadius, float spacing, LayoutVec2* out) {
+            const float r = CircularRadius(n, slotRadius, spacing);
             for (int i = 0; i < n; ++i) {
                 const float angle = kPI + (2.f * kPI / static_cast<float>(n)) * static_cast<float>(i);
                 out[i] = {r * std::cos(angle), r * std::sin(angle)};

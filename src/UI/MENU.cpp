@@ -1,6 +1,7 @@
 #include "UI/Menu.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <string>
@@ -644,15 +645,6 @@ namespace {
                         dirty = true;
                     }
                 }
-                if (st.hudLayout == LT::Circular) {
-                    ImGuiMCP::SetNextItemWidth(150.f);
-                    float rr = st.ringRadius;
-                    if (ImGuiMCP::InputFloat(S::Get("HUD_RingRadius_Label", "Ring R##ringradius").c_str(), &rr, 1.f,
-                                             5.f, "%.1f")) {
-                        st.ringRadius = rr;
-                        dirty = true;
-                    }
-                }
             }
 
             ImGuiMCP::Spacing();
@@ -773,6 +765,15 @@ namespace {
                     st.spellNamePadding = std::max(0.f, snp);
                     dirty = true;
                 }
+
+                // Spell name size in percent of the base font; the HUD rebuilds its font once the value settles
+                // (spec 011).
+                ImGuiMCP::SetNextItemWidth(150.f);
+                int pct = static_cast<int>(std::lround(st.spellNameScale * 100.f));
+                if (ImGuiMCP::InputInt(S::Get("HUD_SpellNameSize", "Size (%)##spellnamesize").c_str(), &pct, 5, 25)) {
+                    st.spellNameScale = IntegratedMagic::NormalizeSpellNameScale(static_cast<float>(pct) / 100.f);
+                    dirty = true;
+                }
             }
 
             ImGuiMCP::Spacing();
@@ -798,6 +799,7 @@ namespace {
             }
 
             ImGuiMCP::Spacing();
+            // The alpha is the tint amount (alpha 0 = no tint, the default), scaled by Tint Strength.
             colorEdit(S::Get("HUD_Icon_TintColor", "Tint Color##icontintcolor").c_str(), st.iconTintColor);
 
             ImGuiMCP::Spacing();
@@ -891,13 +893,6 @@ namespace {
                 if (float psr = st.popupSlotRadius; ImGuiMCP::InputFloat(
                         S::Get("HUD_PopupSlotR_Label", "Slot R##popupslotradius").c_str(), &psr, 1.f, 5.f, "%.0f")) {
                     st.popupSlotRadius = std::max(1.f, psr);
-                    dirty = true;
-                }
-                ImGuiMCP::SameLine();
-                ImGuiMCP::SetNextItemWidth(150.f);
-                if (float prr = st.popupRingRadius; ImGuiMCP::InputFloat(
-                        S::Get("HUD_PopupRingR_Label", "Ring R##popupringradius").c_str(), &prr, 1.f, 5.f, "%.0f")) {
-                    st.popupRingRadius = std::max(1.f, prr);
                     dirty = true;
                 }
                 ImGuiMCP::SameLine();
@@ -1317,35 +1312,18 @@ namespace {
             }
 
             ImGuiMCP::Spacing();
-            ImGuiMCP::SeparatorText(S::Get("HUD_Colors_Schools", "School Colors").c_str());
+            ImGuiMCP::SeparatorText(S::Get("HUD_Colors_Schools", "School Glow Colors").c_str());
 
-            if (ImGuiMCP::BeginTable("##schoolcolors", 2, ImGuiMCP::ImGuiTableFlags_BordersInnerV)) {
-                ImGuiMCP::TableSetupColumn(S::Get("HUD_Colors_Fill", "Fill").c_str(),
-                                           ImGuiMCP::ImGuiTableColumnFlags_WidthStretch);
-                ImGuiMCP::TableSetupColumn(S::Get("HUD_Colors_Glow", "Glow").c_str(),
-                                           ImGuiMCP::ImGuiTableColumnFlags_WidthStretch);
-                ImGuiMCP::TableHeadersRow();
-
-                auto schoolRow = [&](std::string_view nameKey, std::string_view nameFallback, std::uint32_t& fill,
-                                     std::uint32_t& glow) {
-                    const std::string name = S::Get(nameKey, nameFallback);
-                    ImGuiMCP::TableNextRow();
-                    ImGuiMCP::TableSetColumnIndex(0);
-                    colorEdit((name + "##f").c_str(), fill);
-                    ImGuiMCP::TableSetColumnIndex(1);
-                    colorEdit((name + "##g").c_str(), glow);
-                };
-
-                schoolRow("HUD_School_Alteration", "Alteration", st.alterationFill, st.alterationGlow);
-                schoolRow("HUD_School_Conjuration", "Conjuration", st.conjurationFill, st.conjurationGlow);
-                schoolRow("HUD_School_Destruction", "Destruction", st.destructionFill, st.destructionGlow);
-                schoolRow("HUD_School_Illusion", "Illusion", st.illusionFill, st.illusionGlow);
-                schoolRow("HUD_School_Restoration", "Restoration", st.restorationFill, st.restorationGlow);
-                schoolRow("HUD_School_Default", "Default", st.defaultFill, st.defaultGlow);
-                schoolRow("HUD_School_Empty", "Empty", st.emptyFill, st.emptyFill);
-
-                ImGuiMCP::EndTable();
-            }
+            // Active-slot glow color per school. There is no per-school fill: every spell has an icon.
+            auto schoolGlow = [&](std::string_view nameKey, std::string_view nameFallback, std::uint32_t& glow) {
+                colorEdit((S::Get(nameKey, nameFallback) + "##g").c_str(), glow);
+            };
+            schoolGlow("HUD_School_Alteration", "Alteration", st.alterationGlow);
+            schoolGlow("HUD_School_Conjuration", "Conjuration", st.conjurationGlow);
+            schoolGlow("HUD_School_Destruction", "Destruction", st.destructionGlow);
+            schoolGlow("HUD_School_Illusion", "Illusion", st.illusionGlow);
+            schoolGlow("HUD_School_Restoration", "Restoration", st.restorationGlow);
+            schoolGlow("HUD_School_Default", "Default", st.defaultGlow);
             ImGuiMCP::Spacing();
         }
     }

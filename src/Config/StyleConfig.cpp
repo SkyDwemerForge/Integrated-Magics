@@ -164,9 +164,7 @@ namespace IntegratedMagic {
         }
 
         slotRadius = GetFloat(ini, "HUD", "SlotRadius", slotRadius);
-        ringRadius = GetFloat(ini, "HUD", "RingRadius", ringRadius);
         popupSlotRadius = GetFloat(ini, "Popup", "SlotRadius", popupSlotRadius);
-        popupRingRadius = GetFloat(ini, "Popup", "RingRadius", popupRingRadius);
         popupSlotGap = GetFloat(ini, "Popup", "SlotGap", popupSlotGap);
         popupLayout = GetLayout(ini, "Popup", "Layout", popupLayout);
         popupOffsetX = GetFloat(ini, "Popup", "OffsetX", popupOffsetX);
@@ -200,6 +198,7 @@ namespace IntegratedMagic {
 
         spellNamePosition = GetButtonLabelCorner(ini, "HUD", "SpellNamePosition", spellNamePosition);
         spellNamePadding = GetFloat(ini, "HUD", "SpellNamePadding", spellNamePadding);
+        spellNameScale = NormalizeSpellNameScale(GetFloat(ini, "HUD", "SpellNameScale", spellNameScale));
 
         buttonIconType = GetButtonIconType(ini, "General", "ButtonIconType", buttonIconType);
 
@@ -241,19 +240,12 @@ namespace IntegratedMagic {
         ringCenterFill = GetColor(ini, "Colors", "RingCenterFill", ringCenterFill);
         ringCenterBorder = GetColor(ini, "Colors", "RingCenterBorder", ringCenterBorder);
 
-        alterationFill = GetColor(ini, "SchoolColors", "AlterationFill", alterationFill);
         alterationGlow = GetColor(ini, "SchoolColors", "AlterationGlow", alterationGlow);
-        conjurationFill = GetColor(ini, "SchoolColors", "ConjurationFill", conjurationFill);
         conjurationGlow = GetColor(ini, "SchoolColors", "ConjurationGlow", conjurationGlow);
-        destructionFill = GetColor(ini, "SchoolColors", "DestructionFill", destructionFill);
         destructionGlow = GetColor(ini, "SchoolColors", "DestructionGlow", destructionGlow);
-        illusionFill = GetColor(ini, "SchoolColors", "IllusionFill", illusionFill);
         illusionGlow = GetColor(ini, "SchoolColors", "IllusionGlow", illusionGlow);
-        restorationFill = GetColor(ini, "SchoolColors", "RestorationFill", restorationFill);
         restorationGlow = GetColor(ini, "SchoolColors", "RestorationGlow", restorationGlow);
-        defaultFill = GetColor(ini, "SchoolColors", "DefaultFill", defaultFill);
         defaultGlow = GetColor(ini, "SchoolColors", "DefaultGlow", defaultGlow);
-        emptyFill = GetColor(ini, "SchoolColors", "EmptyFill", emptyFill);
 
         {
             const char* v = ini.GetValue("Gradient", "Type", nullptr);
@@ -382,7 +374,6 @@ namespace IntegratedMagic {
         setBool("Font", "RangeGreek", font.rangeGreek);
 
         setFloat("HUD", "SlotRadius", slotRadius);
-        setFloat("HUD", "RingRadius", ringRadius);
         setFloat("HUD", "SlotActiveScale", slotActiveScale);
         setFloat("HUD", "SlotModifierScale", slotModifierScale);
         setFloat("HUD", "SlotNeighborScale", slotNeighborScale);
@@ -398,6 +389,7 @@ namespace IntegratedMagic {
         setBool("HUD", "ShowSpellNames", showSpellNamesInHud);
         ini.SetValue("HUD", "SpellNamePosition", kButtonLabelCornerNames[static_cast<int>(spellNamePosition)]);
         setFloat("HUD", "SpellNamePadding", spellNamePadding);
+        setFloat("HUD", "SpellNameScale", spellNameScale);
 
         ini.SetValue("General", "ButtonIconType", kButtonIconTypeNames[static_cast<int>(buttonIconType)]);
 
@@ -419,8 +411,10 @@ namespace IntegratedMagic {
         setFloat("HUD", "ButtonLabelFadeTime", buttonLabelFadeTime);
 
         setFloat("Popup", "SlotRadius", popupSlotRadius);
-        setFloat("Popup", "RingRadius", popupRingRadius);
         setFloat("Popup", "SlotGap", popupSlotGap);
+        // Ring R was removed: the circular ring radius comes from the spacing / gap alone. Drop the old keys.
+        ini.Delete("HUD", "RingRadius");
+        ini.Delete("Popup", "RingRadius");
         setFloat("Popup", "ModeWidgetWidth", modeWidgetW);
         setU8("Popup", "OverlayAlpha", overlayAlpha);
         ini.SetValue("Popup", "Layout", kLayoutNames[static_cast<int>(popupLayout)]);
@@ -443,19 +437,17 @@ namespace IntegratedMagic {
         setColor("Colors", "RingCenterFill", ringCenterFill);
         setColor("Colors", "RingCenterBorder", ringCenterBorder);
 
-        setColor("SchoolColors", "AlterationFill", alterationFill);
         setColor("SchoolColors", "AlterationGlow", alterationGlow);
-        setColor("SchoolColors", "ConjurationFill", conjurationFill);
         setColor("SchoolColors", "ConjurationGlow", conjurationGlow);
-        setColor("SchoolColors", "DestructionFill", destructionFill);
         setColor("SchoolColors", "DestructionGlow", destructionGlow);
-        setColor("SchoolColors", "IllusionFill", illusionFill);
         setColor("SchoolColors", "IllusionGlow", illusionGlow);
-        setColor("SchoolColors", "RestorationFill", restorationFill);
         setColor("SchoolColors", "RestorationGlow", restorationGlow);
-        setColor("SchoolColors", "DefaultFill", defaultFill);
         setColor("SchoolColors", "DefaultGlow", defaultGlow);
-        setColor("SchoolColors", "EmptyFill", emptyFill);
+        // The per-school fill colors were removed: drop their keys from existing files.
+        for (const char* key : {"AlterationFill", "ConjurationFill", "DestructionFill", "IllusionFill",
+                                "RestorationFill", "DefaultFill", "EmptyFill"}) {
+            ini.Delete("SchoolColors", key);
+        }
 
         static constexpr const char* kGradientNames[] = {"None", "Radial", "Linear"};
         ini.SetValue("Gradient", "Type", kGradientNames[static_cast<int>(slotGradientType)]);

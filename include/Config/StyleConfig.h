@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -86,13 +88,23 @@ namespace IntegratedMagic {
         void SetStar(int points = 5, float innerFactor = 0.45f);
     };
 
+    // Spell name size, relative to the base font ([Font] Size). 1.0 = the base font itself (spec 011).
+    inline constexpr float kSpellNameScaleMin = 0.5f;
+    inline constexpr float kSpellNameScaleMax = 2.0f;
+    inline constexpr float kSpellNameScaleStep = 0.05f;
+
+    // Rounds to the nearest step and clamps to [kSpellNameScaleMin, kSpellNameScaleMax]. Used by Load and the menu.
+    inline float NormalizeSpellNameScale(float s) {
+        if (std::isnan(s)) return 1.f;
+        const float rounded = std::round(s / kSpellNameScaleStep) * kSpellNameScaleStep;
+        return std::clamp(rounded, kSpellNameScaleMin, kSpellNameScaleMax);
+    }
+
     struct StyleConfig {
         FontConfig font;
         SlotShapeConfig slotShape;
         float slotRadius = 32.f;
-        float ringRadius = 54.f;
         float popupSlotRadius = 48.f;
-        float popupRingRadius = 90.f;
         float popupSlotGap = 24.f;
         HudLayoutType popupLayout = HudLayoutType::Circular;
         float modeWidgetW = 58.f;
@@ -120,6 +132,7 @@ namespace IntegratedMagic {
         bool showSpellNamesInHud = false;
         ButtonLabelCorner spellNamePosition = ButtonLabelCorner::Bottom;
         float spellNamePadding = 4.f;
+        float spellNameScale = 1.f;  // [HUD] SpellNameScale, always normalized (NormalizeSpellNameScale)
 
         ButtonIconType buttonIconType = ButtonIconType::Xbox;
 
@@ -153,19 +166,14 @@ namespace IntegratedMagic {
         std::uint32_t ringCenterFill = 0x96464646u;
         std::uint32_t ringCenterBorder = 0xAA6E6E6Eu;
 
-        std::uint32_t alterationFill = 0xC8FFB464u;
+        // Active-slot glow color per magic school ([SchoolColors]). Every spell always has an icon (the per-school
+        // default icons included), so there is no per-school fill color fallback any more.
         std::uint32_t alterationGlow = 0x46FFB464u;
-        std::uint32_t conjurationFill = 0xC8F064A0u;
         std::uint32_t conjurationGlow = 0x46F064A0u;
-        std::uint32_t destructionFill = 0xC8374BFFu;
         std::uint32_t destructionGlow = 0x46374BFFu;
-        std::uint32_t illusionFill = 0xC823AFE6u;
         std::uint32_t illusionGlow = 0x4623AFE6u;
-        std::uint32_t restorationFill = 0xC878D746u;
         std::uint32_t restorationGlow = 0x4678D746u;
-        std::uint32_t defaultFill = 0xA0646464u;
         std::uint32_t defaultGlow = 0x00000000u;
-        std::uint32_t emptyFill = 0x78282828u;
 
         GradientType slotGradientType = GradientType::None;
         std::uint32_t slotGradientStart = 0x00000000u;

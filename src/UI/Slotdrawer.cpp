@@ -28,11 +28,6 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
         inline const StyleConfig& Style() { return StyleConfig::Get(); }
 
-        struct Palette {
-            ImU32 fill;
-            ImU32 glow;
-        };
-
         inline float Length2D(float x, float y) { return std::sqrt(x * x + y * y); }
 
         inline void Normalize2D(float& x, float& y) {
@@ -118,38 +113,33 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             }
         }
 
-        Palette SchoolPalette(RE::ActorValue av) {
+        ImU32 SchoolGlow(RE::ActorValue av) {
             const auto& st = Style();
             switch (av) {
                 using enum RE::ActorValue;
                 case kAlteration:
-                    return {st.alterationFill, st.alterationGlow};
+                    return st.alterationGlow;
                 case kConjuration:
-                    return {st.conjurationFill, st.conjurationGlow};
+                    return st.conjurationGlow;
                 case kDestruction:
-                    return {st.destructionFill, st.destructionGlow};
+                    return st.destructionGlow;
                 case kIllusion:
-                    return {st.illusionFill, st.illusionGlow};
+                    return st.illusionGlow;
                 case kRestoration:
-                    return {st.restorationFill, st.restorationGlow};
+                    return st.restorationGlow;
                 default:
-                    return {st.defaultFill, st.defaultGlow};
+                    return st.defaultGlow;
             }
         }
 
-        Palette SpellPalette(RE::SpellItem const* spell) {
-            if (!spell) return {Style().emptyFill, IM_COL32(0, 0, 0, 0)};
+        // The active-slot glow color of a spell's school; transparent for an empty hand.
+        ImU32 SpellGlow(RE::SpellItem const* spell) {
+            if (!spell) return IM_COL32(0, 0, 0, 0);
             const auto* fx = spell->GetCostliestEffectItem();
-            if (!fx || !fx->baseEffect) return SchoolPalette(RE::ActorValue::kNone);
+            if (!fx || !fx->baseEffect) return SchoolGlow(RE::ActorValue::kNone);
             auto av = fx->baseEffect->GetMagickSkill();
             if (av == RE::ActorValue::kNone) av = fx->baseEffect->data.primaryAV;
-            return SchoolPalette(av);
-        }
-
-        inline float DynamicRingRadius(int n, float slotR, float baseR, float gap = 8.f) {
-            if (n <= 1) return baseR;
-            const float minR = (slotR + gap * 0.5f) / std::sin(kPI / static_cast<float>(n));
-            return std::max(baseR, minR);
+            return SchoolGlow(av);
         }
 
         ImVec2 ComputeHudCenter(const ImGuiIO& io, ImVec2 halfSize) {
@@ -282,36 +272,8 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
     ImU32 ComputeIconTint() {
         const auto& st = Style();
-        float r = 1.f;
-        float g = 1.f;
-        float b = 1.f;
         const float alpha = st.iconAlpha / 255.f;
-
-        if ((st.iconTintColor >> 24) > 0) {
-            const float ta = ((st.iconTintColor >> 24) & 0xFF) / 255.f * std::clamp(st.iconTintStrength, 0.f, 1.f);
-            const float tr = (st.iconTintColor & 0xFF) / 255.f;
-            const float tg = ((st.iconTintColor >> 8) & 0xFF) / 255.f;
-            const float tb = ((st.iconTintColor >> 16) & 0xFF) / 255.f;
-            r = 1.f - ta + tr * ta;
-            g = 1.f - ta + tg * ta;
-            b = 1.f - ta + tb * ta;
-        }
-
-        if (st.iconSaturation < 255) {
-            const float sat = st.iconSaturation / 255.f;
-            const float gray = r * 0.299f + g * 0.587f + b * 0.114f;
-            r = std::lerp(gray, r, sat);
-            g = std::lerp(gray, g, sat);
-            b = std::lerp(gray, b, sat);
-        }
-
-        const float bri = st.iconBrightness / 128.f;
-        r = std::clamp(r * bri, 0.f, 1.f);
-        g = std::clamp(g * bri, 0.f, 1.f);
-        b = std::clamp(b * bri, 0.f, 1.f);
-
-        return IM_COL32(static_cast<int>(r * 255.f), static_cast<int>(g * 255.f), static_cast<int>(b * 255.f),
-                        static_cast<int>(alpha * 255.f));
+        return IM_COL32(255, 255, 255, static_cast<int>(alpha * 255.f));
     }
 
     void PathSlotShape(ImDrawList* dl, ImVec2 center, float r) {
@@ -560,6 +522,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
     static void DrawSlotContent(ImDrawList* dl, ImVec2 center, float r, bool isActive, RE::SpellItem const* rSpell,
                                 RE::SpellItem const* lSpell, RE::FormID shoutFormID, bool forceOffset, float alphaMul) {
         const auto& st = Style();
+        TextureManager::UpdateIconColorGrading();
 
         if (st.useTextureForSlotBg) {
             const bool isEmpty = (!rSpell && !lSpell && !shoutFormID);
@@ -613,12 +576,9 @@ namespace IntegratedMagic::HUD::SlotDrawer {
     void DrawSlotVisual(ImDrawList* dl, ImVec2 center, float r, bool isActive, RE::SpellItem const* rSpell,
                         RE::SpellItem const* lSpell, RE::FormID shoutFormID, bool forceOffset, bool canCast,
                         bool onCooldown, float cooldownProgress) {
-        const auto rPal = SpellPalette(rSpell);
-        const auto lPal = SpellPalette(lSpell);
-
         if (isActive) {
-            DrawGlowShape(dl, center, r, rPal.glow);
-            DrawGlowShape(dl, center, r, lPal.glow);
+            DrawGlowShape(dl, center, r, SpellGlow(rSpell));
+            DrawGlowShape(dl, center, r, SpellGlow(lSpell));
         }
 
         if (onCooldown) {
@@ -987,65 +947,18 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
         const float scalePad = (SlotAnimator::MaxPossibleScale() - 1.f) * st.slotRadius + kGlowPad;
         const LayoutVec2 baseHalf =
-            SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.ringRadius, st.slotSpacing, st.gridColumns);
+            SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.gridColumns);
 
-        float textPadTop = 0.f, textPadBottom = 0.f, textPadLeft = 0.f, textPadRight = 0.f;
-        if (st.showSpellNamesInHud) {
-            const float textHeightReserve = ImGui::GetTextLineHeight() * 2.f + 8.f + st.spellNamePadding;
-
-            const auto CalcMaxLabelWidth = [&]() -> float {
-                float maxW = 0.f;
-                for (int i = 0; i < n; ++i) {
-                    const auto& sv = v.slots[i];
-                    float w = 0.f;
-                    if (sv.shoutFormID || sv.isTwoHanded) {
-                        if (sv.labelForm) w = ImGui::CalcTextSize(sv.labelForm->GetName()).x;
-                    } else {
-                        const bool same =
-                            sv.rightSpell && sv.leftSpell && (sv.rightSpell->GetFormID() == sv.leftSpell->GetFormID());
-                        const bool onlyOne = (sv.rightSpell != nullptr) != (sv.leftSpell != nullptr);
-                        if (same || onlyOne) {
-                            if (const auto* sp = sv.rightSpell ? sv.rightSpell : sv.leftSpell)
-                                w = ImGui::CalcTextSize(sp->GetName()).x;
-                        } else if (sv.leftSpell && sv.rightSpell) {
-                            const std::string combined =
-                                std::string(sv.leftSpell->GetName()) + " | " + sv.rightSpell->GetName();
-                            w = ImGui::CalcTextSize(combined.c_str()).x;
-                        }
-                    }
-                    maxW = std::max(maxW, w);
-                }
-                return maxW + st.spellNamePadding + 8.f;
-            };
-
-            switch (st.spellNamePosition) {
-                case ButtonLabelCorner::Top:
-                    textPadTop = textHeightReserve;
-                    break;
-                case ButtonLabelCorner::Bottom:
-                    textPadBottom = textHeightReserve;
-                    break;
-                case ButtonLabelCorner::Left:
-                    textPadLeft = CalcMaxLabelWidth();
-                    break;
-                case ButtonLabelCorner::Right:
-                    textPadRight = CalcMaxLabelWidth();
-                    break;
-                default:
-                    textPadTop = textPadBottom = textPadLeft = textPadRight = textHeightReserve;
-                    break;
-            }
-        }
-
-        const LayoutVec2 stableHalf = {baseHalf.x + scalePad + std::max(textPadLeft, textPadRight),
-                                       baseHalf.y + scalePad + std::max(textPadTop, textPadBottom)};
+        // The slot layout alone determines the HUD anchor. Spell labels use a full-screen clip rect and may extend
+        // past the display edge, so changing their padding or font size never moves the slots themselves.
+        const LayoutVec2 stableHalf = {baseHalf.x + scalePad, baseHalf.y + scalePad};
 
         ImGuiIO fakeIo = io;
         fakeIo.DisplaySize = IntegratedMagic::HUD::GetDisplaySize();
         const ImVec2 hudOrigin = ComputeHudCenter(fakeIo, {stableHalf.x, stableHalf.y});
 
         LayoutVec2 relPos[SlotLayout::kMaxSlots]{};
-        SlotLayout::Compute(st.hudLayout, n, st.slotRadius, st.ringRadius, st.slotSpacing, st.gridColumns, relPos);
+        SlotLayout::Compute(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.gridColumns, relPos);
 
         float slotScale[SlotLayout::kMaxSlots]{};
         float slotRadiusFinal[SlotLayout::kMaxSlots]{};
@@ -1109,11 +1022,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             }
         }
 
-        const float winOffsetX = (textPadRight - textPadLeft) * 0.5f;
-        const float winOffsetY = (textPadBottom - textPadTop) * 0.5f;
-
-        ImGui::SetNextWindowPos({hudOrigin.x - stableHalf.x + winOffsetX, hudOrigin.y - stableHalf.y + winOffsetY},
-                                ImGuiCond_Always);
+        ImGui::SetNextWindowPos({hudOrigin.x - stableHalf.x, hudOrigin.y - stableHalf.y}, ImGuiCond_Always);
         ImGui::SetNextWindowSize({stableHalf.x * 2.f, stableHalf.y * 2.f}, ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.f);
         ImGui::Begin(kHudWindowID, nullptr,
