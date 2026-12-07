@@ -26,6 +26,14 @@ namespace IntegratedMagic {
             return cost * unpaid / chargeTime;
         }
 
+        // With the dual-cast perk the game charges a dual cast through one caster, flagged kDualCasting, while the
+        // other caster stays idle (spec 014, research R2).
+        bool IsDualCastingCaster(const RE::ActorMagicCaster* c) {
+            return c && c->flags.any(RE::ActorMagicCaster::Flags::kDualCasting);
+        }
+
+        bool IsCasterIdle(const RE::MagicCaster* c) { return c && c->state.get() == RE::MagicCaster::State::kNone; }
+
         [[maybe_unused]] const char* SpellTypeName(SpellType type) {
             using enum SpellType;
             switch (type) {
@@ -491,6 +499,27 @@ namespace IntegratedMagic {
             if (chargeComplete) {
                 MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} charge complete (skipCh={}) → WaitingChargeRelease",
                                 handStr, skipCh);
+#ifdef MAGIC_DEBUG_LOGGING
+                // A dual-cast charge that completed without the skip, with the patch ON and a qualifying spell: say why
+                // (spec 014, R7). The charge completes once per attempt, so this is written once.
+                const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
+                if (_session.isDualCasting && skipCh && spell && spell->GetChargeTime() > 0.f &&
+                    IsSkipChannelingType(DetectSpellType(spell)) && !hm.chargeSkipped &&
+                    !ModeFor(other).chargeSkipped) {
+                    const auto* partner = GetMagicCaster(player, IsLeft(hand)
+                                                                     ? RE::MagicSystem::CastingSource::kRightHand
+                                                                     : RE::MagicSystem::CastingSource::kLeftHand);
+                    const char* reason = !IsCasterIdle(partner)          ? "partner busy"
+                                         : !IsDualCastingCaster(caster) ? "no dual flag"
+                                                                        : "never eligible";
+                    MAGIC_DEBUG_LOG(
+                        "[FLOW] SkipChanneling: not applied dual hand={} spell={:#010x} reason={} partnerState={} "
+                        "flags={:#x}",
+                        IsLeft(hand) ? "L" : "R", spell->GetFormID(), reason,
+                        partner ? static_cast<int>(std::to_underlying(partner->state.get())) : -1,
+                        caster->flags.underlying());
+                }
+#endif
                 hm.autoCastPhase = AutoCastPhase::WaitingChargeRelease;
                 hm.waitingChargeComplete = false;
                 hm.chargeComplete = true;
@@ -607,9 +636,12 @@ namespace IntegratedMagic {
 
         auto& hm = ModeFor(hand);
 
-        if (hm.chargeSkipped) {
+        if (hm.chargeSkipped ||
+            (_session.isDualCasting && ModeFor(IsLeft(hand) ? Hand::Right : Hand::Left).chargeSkipped)) {
             // The spell fired: charge the cost the skipped charge left unpaid (R2). In dual cast the first fire event
-            // pays for both hands, because FinishHand below clears the other hand before its own event arrives.
+            // pays for both hands, because FinishHand below clears the other hand before its own event arrives. The
+            // event's hand comes from the animation tag and need not be the forced hand: with one caster charging the
+            // dual cast only that hand has chargeSkipped (spec 014, R3).
             float owed = std::exchange(hm.skipMagickaOwed, 0.f);
             if (_session.isDualCasting) {
                 owed += std::exchange(ModeFor(IsLeft(hand) ? Hand::Right : Hand::Left).skipMagickaOwed, 0.f);
@@ -871,31 +903,71 @@ namespace IntegratedMagic {
         mergePumpPhase(Left, leftPhase);
         mergePumpPhase(Right, rightPhase);
 
-        // Skip Channeling in dual cast: force both hands in the same frame, or neither (R11, FR-012, Constitution IV).
-        if (_session.isDualCasting && leftPhase.chargeSkipEligible && rightPhase.chargeSkipEligible) {
-            _left.chargeSkipped = true;
-            _right.chargeSkipped = true;
-            result.forceChargeLeft = true;
-            result.forceChargeRight = true;
-            if (auto* player = GetPlayer()) {
-                const auto* cL = GetMagicCaster(player, RE::MagicSystem::CastingSource::kLeftHand);
-                const auto* cR = GetMagicCaster(player, RE::MagicSystem::CastingSource::kRightHand);
-                const auto id = (_session.activeSlot >= 0) ? Slots::GetSlotSpell(_session.activeSlot, Left) : 0;
-                const auto* sp = id ? RE::TESForm::LookupByID<RE::SpellItem>(id) : nullptr;
-                if (sp) {
-                    // Each hand owes half of the dual-cast cost (cost × dual multiplier, as SlotCostUtil computes it).
-                    const float handCost =
-                        GetSpellMagickaCost(player, sp) * GetDualCastCostMultiplier(player, sp) * 0.5f;
-                    _left.skipMagickaOwed = SkippedChargeCost(cL, sp->GetChargeTime(), handCost);
-                    _right.skipMagickaOwed = SkippedChargeCost(cR, sp->GetChargeTime(), handCost);
+        // Skip Channeling in dual cast (Constitution IV): two charging casters are forced together in the same frame,
+        // never one of them alone (spec 002 R11, FR-012). With the dual-cast perk the game charges the dual cast through
+        // one caster, flagged kDualCasting, while the other stays idle: that hand is forced alone (spec 014, R2). Either
+        // hand's chargeSkipped means this attempt already used its skip (R5).
+        if (_session.isDualCasting && !_left.chargeSkipped && !_right.chargeSkipped) {
+            if (leftPhase.chargeSkipEligible && rightPhase.chargeSkipEligible) {
+                // Two casters charging: force both.
+                _left.chargeSkipped = true;
+                _right.chargeSkipped = true;
+                result.forceChargeLeft = true;
+                result.forceChargeRight = true;
+                if (auto* player = GetPlayer()) {
+                    const auto* cL = GetMagicCaster(player, RE::MagicSystem::CastingSource::kLeftHand);
+                    const auto* cR = GetMagicCaster(player, RE::MagicSystem::CastingSource::kRightHand);
+                    const auto id = (_session.activeSlot >= 0) ? Slots::GetSlotSpell(_session.activeSlot, Left) : 0;
+                    const auto* sp = id ? RE::TESForm::LookupByID<RE::SpellItem>(id) : nullptr;
+                    if (sp) {
+                        // Each hand owes half of the dual-cast cost (cost × dual multiplier, as SlotCostUtil computes
+                        // it).
+                        const float handCost =
+                            GetSpellMagickaCost(player, sp) * GetDualCastCostMultiplier(player, sp) * 0.5f;
+                        _left.skipMagickaOwed = SkippedChargeCost(cL, sp->GetChargeTime(), handCost);
+                        _right.skipMagickaOwed = SkippedChargeCost(cR, sp->GetChargeTime(), handCost);
+                    }
+                    MAGIC_DEBUG_LOG(
+                        "[FLOW] SkipChanneling: applied dual L+R spell={:#010x} '{}' castingTimerL={:.3f} "
+                        "castingTimerR={:.3f} casterCostL={:.1f} casterCostR={:.1f} owedL={:.1f} owedR={:.1f} "
+                        "magicka={:.1f}",
+                        id, sp ? sp->GetName() : "<null>", cL ? cL->castingTimer : -1.f, cR ? cR->castingTimer : -1.f,
+                        cL ? cL->currentSpellCost : -1.f, cR ? cR->currentSpellCost : -1.f, _left.skipMagickaOwed,
+                        _right.skipMagickaOwed, GetPlayerMagicka(player));
                 }
-                MAGIC_DEBUG_LOG(
-                    "[FLOW] SkipChanneling: applied dual L+R spell={:#010x} '{}' castingTimerL={:.3f} "
-                    "castingTimerR={:.3f} casterCostL={:.1f} casterCostR={:.1f} owedL={:.1f} owedR={:.1f} "
-                    "magicka={:.1f}",
-                    id, sp ? sp->GetName() : "<null>", cL ? cL->castingTimer : -1.f, cR ? cR->castingTimer : -1.f,
-                    cL ? cL->currentSpellCost : -1.f, cR ? cR->currentSpellCost : -1.f, _left.skipMagickaOwed,
-                    _right.skipMagickaOwed, GetPlayerMagicka(player));
+            } else if (leftPhase.chargeSkipEligible != rightPhase.chargeSkipEligible) {
+                // One caster charging the dual cast: force that hand alone, only while the partner caster is idle and
+                // this caster carries the dual-cast flag (R2). Otherwise nothing is forced this frame.
+                const Hand h = leftPhase.chargeSkipEligible ? Left : Right;
+                if (auto* player = GetPlayer()) {
+                    const auto* cH = GetMagicCaster(player, IsLeft(h) ? RE::MagicSystem::CastingSource::kLeftHand
+                                                                      : RE::MagicSystem::CastingSource::kRightHand);
+                    const auto* cP = GetMagicCaster(player, IsLeft(h) ? RE::MagicSystem::CastingSource::kRightHand
+                                                                      : RE::MagicSystem::CastingSource::kLeftHand);
+                    const auto id = (_session.activeSlot >= 0) ? Slots::GetSlotSpell(_session.activeSlot, h) : 0;
+                    const auto* sp = id ? RE::TESForm::LookupByID<RE::SpellItem>(id) : nullptr;
+                    if (sp && IsCasterIdle(cP) && IsDualCastingCaster(cH)) {
+                        // The forced hand owes the skipped part of the whole dual-cast cost; the partner owes nothing
+                        // (R3). OnSpellFired pays it whichever hand the fire event names.
+                        const float cost = GetSpellMagickaCost(player, sp);
+                        const float mult = GetDualCastCostMultiplier(player, sp);
+                        auto& hm = ModeFor(h);
+                        hm.chargeSkipped = true;
+                        hm.skipMagickaOwed = SkippedChargeCost(cH, sp->GetChargeTime(), cost * mult);
+                        if (IsLeft(h)) {
+                            result.forceChargeLeft = true;
+                        } else {
+                            result.forceChargeRight = true;
+                        }
+                        MAGIC_DEBUG_LOG(
+                            "[FLOW] SkipChanneling: applied dual hand={} (one caster) spell={:#010x} '{}' "
+                            "chargeTime={:.2f} castingTimer={:.3f} cost={:.1f} mult={:.2f} casterCost={:.1f} "
+                            "flags={:#x} partnerState={} owed={:.1f} magicka={:.1f}",
+                            IsLeft(h) ? "L" : "R", id, sp->GetName(), sp->GetChargeTime(), cH->castingTimer, cost, mult,
+                            cH->currentSpellCost, cH->flags.underlying(), std::to_underlying(cP->state.get()),
+                            hm.skipMagickaOwed, GetPlayerMagicka(player));
+                    }
+                }
             }
         }
 
