@@ -132,6 +132,14 @@ Tooltip_PressBothAtSame=When enabled, all keys in a combo must be pressed within
 
 Item_SkipChanneling=Skip channeling
 Tooltip_SkipChanneling=When enabled, Fire-and-Forget spells cast automatically (Automatic mode,\nor Press with auto-attack) skip the hand charging animation and fire instantly.\nBound weapons are included; their summon animation is kept.\nConcentration spells are not affected.
+Item_SpellCooldowns=Spell cooldowns
+Tooltip_SpellCooldowns=When enabled, a spell cast from a slot cannot be cast from any slot again until its\ncooldown ends.\nThe time comes from the table below, or from SpellCooldowns.txt for listed spells.\nShouts and powers keep the game's own cooldowns.
+SpellLevel_Novice=Novice
+SpellLevel_Apprentice=Apprentice
+SpellLevel_Adept=Adept
+SpellLevel_Expert=Expert
+SpellLevel_Master=Master
+Hint_SpellCooldownsFile=Per-spell values: SpellCooldowns.txt (see SpellCooldowns.example.txt)
 
 # ----------------------------
 # HUD tab — In-game HUD

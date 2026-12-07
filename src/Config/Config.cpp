@@ -94,6 +94,12 @@ namespace {
         HudFlagEntry{IntegratedMagic::HudVisibilityFlag::WeaponDrawn, "HudShowWeaponDrawn"},
     };
 
+    // [SpellCooldowns] key of a table cell: <Type>_<Level>, for example Cast_Adept (spec 012).
+    std::string _cooldownKey(std::size_t type, std::size_t level) {
+        return std::format("{}_{}", IntegratedMagic::CooldownTypeName(static_cast<int>(type)),
+                           IntegratedMagic::SpellLevelName(static_cast<IntegratedMagic::SpellLevel>(level)));
+    }
+
     using FieldPtr = std::atomic<int> IntegratedMagic::InputConfig::*;
     constexpr FieldPtr GetInputField(int pos, bool isKb) noexcept {
         if (isKb) {
@@ -158,6 +164,7 @@ void IntegratedMagic::MagicConfig::Load() {
     requireExclusiveHotkeyPatch = _getBool(ini, "Patches", "RequireExclusiveHotkeyPatch", false);
     pressBothAtSamePatch = _getBool(ini, "Patches", "PressBothAtSamePatch", false);
     skipChannelingPatch = _getBool(ini, "Patches", "SkipChannelingPatch", false);
+    spellCooldownsPatch = _getBool(ini, "Patches", "SpellCooldownsPatch", false);
 
     modifierKeyboardPosition = std::clamp(_getInt(ini, "Modifier", "KeyboardPosition", 0), 0, 3);
     modifierGamepadPosition = std::clamp(_getInt(ini, "Modifier", "GamepadPosition", 0), 0, 3);
@@ -179,6 +186,14 @@ void IntegratedMagic::MagicConfig::Load() {
         auto& d = spellTypeDefaults[static_cast<int>(std::to_underlying(e.type))];
         d.mode = _modeFromStr(ini.GetValue(sec, e.modeKey, _modeToStr(d.mode)));
         d.autoAttack = _getBool(ini, sec, e.aaKey, d.autoAttack);
+    }
+
+    for (std::size_t t = 0; t < IntegratedMagic::kCooldownTypeCount; ++t) {
+        for (std::size_t l = 0; l < IntegratedMagic::kSpellLevelCount; ++l) {
+            const auto key = _cooldownKey(t, l);
+            spellCooldownSecs[t][l] = IntegratedMagic::NormalizeSpellCooldownSecs(static_cast<float>(
+                ini.GetDoubleValue("SpellCooldowns", key.c_str(), IntegratedMagic::kDefaultSpellCooldownSecs[t][l])));
+        }
     }
 }
 
@@ -206,6 +221,7 @@ void IntegratedMagic::MagicConfig::Save() const {
     ini.SetBoolValue("Patches", "RequireExclusiveHotkeyPatch", requireExclusiveHotkeyPatch);
     ini.SetBoolValue("Patches", "PressBothAtSamePatch", pressBothAtSamePatch);
     ini.SetBoolValue("Patches", "SkipChannelingPatch", skipChannelingPatch);
+    ini.SetBoolValue("Patches", "SpellCooldownsPatch", spellCooldownsPatch);
 
     ini.SetLongValue("Modifier", "KeyboardPosition", modifierKeyboardPosition);
     ini.SetLongValue("Modifier", "GamepadPosition", modifierGamepadPosition);
@@ -215,6 +231,13 @@ void IntegratedMagic::MagicConfig::Save() const {
         const auto& d = spellTypeDefaults[static_cast<int>(std::to_underlying(e.type))];
         ini.SetValue(sec, e.modeKey, _modeToStr(d.mode));
         ini.SetBoolValue(sec, e.aaKey, d.autoAttack);
+    }
+
+    for (std::size_t t = 0; t < IntegratedMagic::kCooldownTypeCount; ++t) {
+        for (std::size_t l = 0; l < IntegratedMagic::kSpellLevelCount; ++l) {
+            const auto key = _cooldownKey(t, l);
+            ini.SetDoubleValue("SpellCooldowns", key.c_str(), static_cast<double>(spellCooldownSecs[t][l]));
+        }
     }
 
     std::error_code ec;

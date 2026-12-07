@@ -5,8 +5,10 @@
 #include <imgui_impl_win32.h>
 
 #include "Application/InputController.h"
+#include "Config/Slots.h"
 #include "Domain/SlotCooldownTracker.h"
 #include "Domain/SlotCostUtil.h"
+#include "Domain/SpellCooldowns.h"
 #include "Domain/State.h"
 #include "PCH.h"
 #include "Shared/InputIntents.h"
@@ -158,6 +160,15 @@ namespace Application {
         v.spellSystemActive = IntegratedMagic::MagicState::Get().IsActive();
         v.modifierHeld = g_modifierHeld.load();
         const int n = std::min(v.slotCount, kMaxViewSlots);
+
+        // Spell cooldowns (spec 012, R9): the pulse fires when a slot's spell cooldown ends, never on a clear.
+        static std::array<bool, kMaxViewSlots> s_wasOnSpellCooldown{};
+        static std::uint32_t s_lastClearCount = 0;
+        if (const auto cc = IntegratedMagic::SpellCooldowns::Get().ClearCount(); cc != s_lastClearCount) {
+            s_wasOnSpellCooldown.fill(false);
+            s_lastClearCount = cc;
+        }
+
         for (int i = 0; i < n; ++i) {
             const auto afford = IntegratedMagic::ComputeSlotAffordability(i);
             v.slots[i].hasSpells = afford.hasSpells;
@@ -166,6 +177,16 @@ namespace Application {
             v.slots[i].onCooldown = cd.onCooldown;
             v.slots[i].justFinishedCooldown = cd.justFinished;
             v.slots[i].cooldownProgress = cd.progress;
+
+            if (!IntegratedMagic::Slots::IsShoutSlot(i)) {
+                const auto scd = IntegratedMagic::MagicState::Get().SlotSpellCooldown(i);
+                if (scd.onCooldown) {
+                    v.slots[i].onCooldown = true;
+                    v.slots[i].cooldownProgress = scd.progress;
+                }
+                if (s_wasOnSpellCooldown[i] && !scd.onCooldown) v.slots[i].justFinishedCooldown = true;
+                s_wasOnSpellCooldown[i] = scd.onCooldown;
+            }
         }
         IntegratedMagic::HUD::FillHudViewFromConfig(v);
 

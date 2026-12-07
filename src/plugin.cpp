@@ -1,11 +1,13 @@
 #include "Adapters/Inbound/EquipEventAdapter.h"
 #include "Adapters/Inbound/GameEventAdapter.h"
 #include "Application/InputController.h"
+#include "Application/SpellSystemController.h"
 #include "Config/ConfigAdapter.h"
 #include "Config/StyleConfig.h"
 #include "Hooks.h"
 #include "PCH.h"
 #include "Persistence/SaveSpellDB.h"
+#include "Persistence/SpellCooldownFile.h"
 #include "Persistence/SpellSettingsDB.h"
 #include "UI/Menu.h"
 #include "UI/Strings.h"
@@ -104,6 +106,7 @@ namespace {
                 IntegratedMagic::Strings::Load();
                 IntegratedMagic::GetMagicConfig().Load();
                 IntegratedMagic::SpellSettingsDB::Get().Load();
+                IntegratedMagic::SpellCooldownFile::Get().Load();
                 IntegratedMagic::MENU::Register();
                 Application::InputController::Get().OnConfigChanged();
 
@@ -112,6 +115,9 @@ namespace {
                 break;
             }
             case SKSE::MessagingInterface::kPostLoadGame: {
+                // Spell cooldowns are not saved: every load starts with none (spec 012, FR-013).
+                Application::SpellSystemController::Get().ClearSpellCooldowns("load");
+
                 const bool ok = ReadPostLoadOk(message);
 
                 MAGIC_DEBUG_LOG("[SaveLoad] kPostLoadGame: ok={} pendingEssPath='{}'", ok, g_pendingEssPath);
@@ -182,6 +188,10 @@ namespace {
                         g_currentEssPath.clear();
                     }
                 }
+                break;
+            }
+            case SKSE::MessagingInterface::kNewGame: {
+                Application::SpellSystemController::Get().ClearSpellCooldowns("new game");
                 break;
             }
             default:

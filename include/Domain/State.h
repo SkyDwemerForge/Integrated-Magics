@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "Domain/SpellCooldowns.h"
 #include "PCH.h"
 #include "Shared/AttackEnabledResult.h"
 #include "Shared/Hand.h"
@@ -42,6 +43,11 @@ namespace IntegratedMagic {
         bool chargeSkipped{false};
         // Skip Channeling: charge cost the game did not drain; paid when the spell fires (reset with chargeSkipped).
         float skipMagickaOwed{0.f};
+        // Spell cooldowns (spec 012, R2): the concentration spell streaming from this hand's slot (0 = no watch) and
+        // the slot it was cast from. Flushed by FinishHand and by every reset (ResetHandMode), so it never outlives
+        // the hand: a stream still running when the hand ends starts its cooldown there.
+        std::uint32_t cooldownStreamID{0};
+        int cooldownStreamSlot{-1};
         float startRequestSecs{0.f};
         // Time the current attempt has spent without a stable cast; restarts do not reset it (spec 005, R7).
         float startFailSecs{0.f};
@@ -164,6 +170,20 @@ namespace IntegratedMagic {
         void OnCasterStartCast(Hand hand, const RE::MagicItem* spell, RE::MagicSystem::CastingType type);
         [[nodiscard]] CastInterruptResult OnCasterInterrupt(Hand hand, const RE::MagicItem* spell, bool depleteEnergy);
 
+        // Spell cooldowns (spec 012).
+        // The active session's slot when `spell` is this hand's session spell; otherwise no slot (research R4).
+        [[nodiscard]] std::optional<int> AttributeRelease(Hand hand, const RE::MagicItem* spell) const;
+        // A slot spell left the hand: starts its cooldown, then ends the hand when its mode would cast again.
+        StateExitResult OnSpellReleased(Hand hand, std::uint32_t spellID, int slot);
+        // The slot's running spell cooldown that ends last (gate and HUD).
+        [[nodiscard]] SlotSpellCooldownInfo SlotSpellCooldown(int slot) const;
+        void BeginCooldownStream(Hand hand, std::uint32_t spellID, int slot);
+        [[nodiscard]] std::optional<std::uint32_t> CooldownStream(Hand hand) const;
+        // The watched stream stopped: the release of a concentration spell.
+        StateExitResult OnCooldownStreamEnded(Hand hand);
+        // Load, new game, patch off: drops both watches with no cooldown; returns how many there were.
+        int DropCooldownStreams();
+
     private:
         MagicState() = default;
 
@@ -185,8 +205,8 @@ namespace IntegratedMagic {
         };
 
         void ResetHandStates() {
-            _left = {};
-            _right = {};
+            ResetHandMode(Hand::Left);
+            ResetHandMode(Hand::Right);
             _aa.Reset();
             _session.isDualCasting = false;
             _session.activeTimeoutSecs = 0.f;
@@ -243,6 +263,21 @@ namespace IntegratedMagic {
         // FinishHand + the spell-fire finalize, so the session ends once nothing is left (spec 005, R12).
         void FinishAndFinalize(Hand hand, CastInterruptResult& result);
         void SetModeSpellsFromHand(Hand hand, RE::SpellItem* spell);
+
+        // Spell cooldowns (spec 012).
+        // Resolves and starts the spell's cooldown; true when a cooldown above 0 now runs for it.
+        bool StartSpellCooldown(std::uint32_t spellID, int slot);
+        StateExitResult ApplyCooldownHandRule(Hand hand, std::uint32_t spellID, int slot);
+        // A watch still pending when its hand ends: start its cooldown (no hand rule) and clear it.
+        void FlushCooldownStream(Hand hand);
+        // Every value reset of a HandMode goes through here, so a pending stream watch is never lost (R2).
+        void ResetHandMode(Hand hand) {
+            FlushCooldownStream(hand);
+            ModeFor(hand) = {};
+        }
+        [[nodiscard]] static std::uint32_t SpellIDOf(const RE::SpellItem* spell) noexcept {
+            return spell ? spell->GetFormID() : 0u;
+        }
 
         [[nodiscard]] PumpCastPhaseResult PumpCastPhase(Hand hand, float dt);
         StateExitResult PumpSpellFireFinalize(float dt);

@@ -3,6 +3,7 @@
 
 #include <utility>
 
+#include "Persistence/SpellCooldownFile.h"
 #include "Persistence/SpellSettingsDB.h"
 #include "Shared/SpellTypeDetector.h"
 
@@ -120,6 +121,24 @@ namespace IntegratedMagic::Config {
     bool MagicConfigAdapter::SkipEquipAnimation() const { return Cfg().skipEquipAnimationPatch; }
     bool MagicConfigAdapter::SkipEquipAnimationOnReturn() const { return Cfg().skipEquipAnimationOnReturnPatch; }
     bool MagicConfigAdapter::SkipChanneling() const { return Cfg().skipChannelingPatch; }
+
+    bool MagicConfigAdapter::SpellCooldownsEnabled() const { return Cfg().spellCooldownsPatch; }
+
+    float MagicConfigAdapter::SpellCooldownSecs(SpellType type, SpellLevel level) const {
+        const int t = CooldownTypeIndex(type);
+        const auto l = static_cast<std::size_t>(std::to_underlying(level));
+        if (t < 0 || l >= kSpellLevelCount) return 0.f;
+        return Cfg().spellCooldownSecs[static_cast<std::size_t>(t)][l];
+    }
+
+    CooldownValue MagicConfigAdapter::ResolveCooldown(const RE::MagicItem* spell) const {
+        const SpellType type = DetectSpellType(spell);
+        if (CooldownTypeIndex(type) < 0) return {0.f, false, type, SpellLevel::Novice};
+
+        const SpellLevel level = DetectSpellLevel(spell);
+        if (const auto v = SpellCooldownFile::Get().Find(spell->GetFormID())) return {*v, true, type, level};
+        return {SpellCooldownSecs(type, level), false, type, level};
+    }
 
     std::optional<SpellSettings> MagicConfigAdapter::GetSpellSettings(std::uint32_t formID) const {
         return SpellSettingsDB::Get().Get(formID);

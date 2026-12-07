@@ -5,11 +5,16 @@
 #include "Adapters/Outbound/RestoreEquip.h"
 #include "Adapters/Outbound/SyntheticInput.h"
 #include "Application/InputController.h"
+#include "Config/ConfigAdapter.h"
 #include "Config/Slots.h"
 #include "Domain/SlotCooldownTracker.h"
+#include "Domain/SpellCooldowns.h"
 #include "Domain/State.h"
 #include "PCH.h"
 #include "Shared/HandDiagnostics.h"
+#include "Shared/InventoryUtil.h"
+#include "Shared/SpellClassify.h"
+#include "Shared/SpellTypeDetector.h"
 
 namespace Application {
 
@@ -25,6 +30,10 @@ namespace Application {
                     return std::nullopt;
             }
         }
+
+        [[maybe_unused]] const char* HandTag(IntegratedMagic::Hand h) {
+            return h == IntegratedMagic::Hand::Left ? "L" : "R";
+        }
     }
 
     SpellSystemController& SpellSystemController::Get() {
@@ -33,6 +42,7 @@ namespace Application {
     }
 
     void SpellSystemController::OnFrame(float dt, bool inputBlocked) const {
+        UpdateSpellCooldowns(dt);
         ConsumeInputExitRequests();
         DispatchSlotEvents();
 
@@ -290,7 +300,10 @@ namespace Application {
 
     void SpellSystemController::NotifyLoadGame() const {
         auto& state = IntegratedMagic::MagicState::Get();
+        // Drop the stream watches first, so the exit below cannot start a cooldown that outlives the load (spec 012).
+        state.DropCooldownStreams();
         HandleForceExitResult(state.ForceExit());
+        ClearSpellCooldowns("load");
         InputController::Get().ResetInputState();
     }
 
@@ -498,6 +511,93 @@ namespace Application {
                         static_cast<int>(type));
 
         IntegratedMagic::MagicState::Get().OnCasterStartCast(*hand, spell, type);
+
+        if (spell && IntegratedMagic::Config::MagicConfigAdapter::Get().SpellCooldownsEnabled())
+            NoteSpellRelease(*hand, spell, type);
+    }
+
+    void SpellSystemController::NoteSpellRelease(IntegratedMagic::Hand hand, RE::MagicItem* spell,
+                                                 RE::MagicSystem::CastingType type) const {
+        auto& state = IntegratedMagic::MagicState::Get();
+        const std::uint32_t id = spell->GetFormID();
+
+        auto slot = state.AttributeRelease(hand, spell);
+        // A two-handed spell sits in the slot's left entry; the game may report it on the other caster (spec 012).
+        if (!slot) {
+            const auto* si = spell->As<RE::SpellItem>();
+            if (si && IntegratedMagic::SpellClassify::IsTwoHandedSpell(si)) {
+                const auto other =
+                    hand == IntegratedMagic::Hand::Left ? IntegratedMagic::Hand::Right : IntegratedMagic::Hand::Left;
+                if (auto s = state.AttributeRelease(other, spell)) {
+                    MAGIC_DEBUG_LOG("[Cooldown] two-handed spell={:#010x} reported on hand={} -> counted on hand={}",
+                                    id, HandTag(hand), HandTag(other));
+                    hand = other;
+                    slot = s;
+                }
+            }
+        }
+        if (!slot) {
+            MAGIC_DEBUG_LOG("[Cooldown] release ignored: hand={} spell={:#010x} ({})", HandTag(hand), id,
+                            state.IsActive() ? "not the slot spell" : "no session");
+            return;
+        }
+
+        if (type == RE::MagicSystem::CastingType::kConcentration) {
+            state.BeginCooldownStream(hand, id, *slot);
+            MAGIC_DEBUG_LOG("[Cooldown] stream start: hand={} spell={:#010x} slot={}", HandTag(hand), id, *slot);
+            return;
+        }
+
+        MAGIC_DEBUG_LOG("[Cooldown] release: hand={} spell={:#010x} type={} slot={}", HandTag(hand), id,
+                        IntegratedMagic::DetectSpellType(spell) == IntegratedMagic::SpellType::Bound ? "Bound" : "Cast",
+                        *slot);
+        HandleExitAllResult(state.OnSpellReleased(hand, id, *slot));
+    }
+
+    void SpellSystemController::ClearSpellCooldowns([[maybe_unused]] std::string_view reason) const {
+        const int watches = IntegratedMagic::MagicState::Get().DropCooldownStreams();
+        const std::size_t n = IntegratedMagic::SpellCooldowns::Get().Clear();
+        if (n + static_cast<std::size_t>(watches) > 0) {
+            MAGIC_DEBUG_LOG("[Cooldown] cleared ({}): {} cooldown(s), {} stream watch(es) dropped", reason, n, watches);
+        }
+    }
+
+    void SpellSystemController::UpdateSpellCooldowns(float dt) const {
+        using enum IntegratedMagic::Hand;
+        auto& state = IntegratedMagic::MagicState::Get();
+        auto& store = IntegratedMagic::SpellCooldowns::Get();
+
+        if (!IntegratedMagic::Config::MagicConfigAdapter::Get().SpellCooldownsEnabled()) {
+            if (!store.Empty() || state.CooldownStream(Left) || state.CooldownStream(Right))
+                ClearSpellCooldowns("patch off");
+            return;
+        }
+
+        // The clock runs only while the game is not paused (FR-013).
+        auto* ui = RE::UI::GetSingleton();
+        if (!(ui && ui->GameIsPaused())) {
+            for ([[maybe_unused]] const auto& e : store.Tick(dt)) {
+                MAGIC_DEBUG_LOG("[Cooldown] end: spell={:#010x} after {:.1f}s", e.spellID, e.totalSecs);
+            }
+        }
+
+        // The concentration stream watches (R2): a watched stream that stopped is the spell's release.
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) return;
+        for (const auto hand : {Left, Right}) {
+            const auto id = state.CooldownStream(hand);
+            if (!id) continue;
+            const auto* caster =
+                IntegratedMagic::GetMagicCaster(player, hand == Left ? RE::MagicSystem::CastingSource::kLeftHand
+                                                                     : RE::MagicSystem::CastingSource::kRightHand);
+            const bool streaming = caster && caster->state.get() == RE::MagicCaster::State::kCasting &&
+                                   caster->currentSpell && caster->currentSpell->GetFormID() == *id;
+            if (streaming) continue;
+
+            MAGIC_DEBUG_LOG("[Cooldown] stream end: hand={} spell={:#010x} caster={}", HandTag(hand), *id,
+                            caster ? static_cast<int>(caster->state.get()) : -1);
+            HandleExitAllResult(state.OnCooldownStreamEnded(hand));
+        }
     }
 
     void SpellSystemController::OnCastInterrupted(RE::MagicSystem::CastingSource src, RE::MagicItem* spell,
