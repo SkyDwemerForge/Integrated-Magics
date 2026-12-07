@@ -33,10 +33,20 @@ namespace IntegratedMagic {
 
     private:
         SlotCooldownTracker() = default;
-        // The "timer just started" step: tracks the voice slot's slot. powersOnly skips a shout (spec 013).
+        // The "timer just started" step: the voice cooldown every shout slot follows, and the power slot in the voice
+        // slot. powersOnly does only the power part (spec 013).
         void StartFromVoiceTimer(float currentRemaining, bool powersOnly);
+        // Sets _voice from the shout that set the game's timer: its length, for every shout slot's fill.
+        void StartVoiceCooldown(float currentRemaining);
 
         static constexpr int kMaxTrackedSlots = 64;
+
+        // The game's single voice timer, which blocks every shout: shout slots all show it.
+        struct VoiceCooldown {
+            RE::FormID shoutID{0};
+            int variationIndex{-1};
+            float totalCooldown{0.0f};
+        };
 
         struct SlotState {
             RE::FormID trackedFormID{0};
@@ -49,6 +59,7 @@ namespace IntegratedMagic {
         };
 
         float _prevRemainingCooldown{0.0f};
+        VoiceCooldown _voice{};
         SlotState _slots[kMaxTrackedSlots]{};
     };
 
