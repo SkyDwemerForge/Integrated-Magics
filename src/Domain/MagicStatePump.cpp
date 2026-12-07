@@ -1228,6 +1228,27 @@ namespace IntegratedMagic {
         return info;
     }
 
+    SlotShoutCooldownInfo MagicState::SlotShoutCooldown(int slot) const {
+        SlotShoutCooldownInfo info{};
+        if (!Config::MagicConfigAdapter::Get().ShoutCooldownsActive() || !Slots::IsShoutSlot(slot)) return info;
+
+        const auto& store = ShoutCooldowns::Get();
+        if (store.Empty()) return info;
+
+        // Powers never have an entry: only TESShout IDs are started (spec 013, research R2).
+        const std::uint32_t id = Slots::GetSlotShout(slot);
+        if (id == 0) return info;
+        const auto e = store.Get(id);
+        if (!e) return info;
+
+        info.onCooldown = true;
+        info.shoutID = id;
+        info.remainingSecs = e->remainingSecs;
+        info.totalSecs = e->totalSecs;
+        info.progress = info.totalSecs > 0.f ? std::clamp(1.f - info.remainingSecs / info.totalSecs, 0.f, 1.f) : 1.f;
+        return info;
+    }
+
     void MagicState::BeginCooldownStream(Hand hand, std::uint32_t spellID, int slot) {
         FlushCooldownStream(hand);
         auto& hm = ModeFor(hand);

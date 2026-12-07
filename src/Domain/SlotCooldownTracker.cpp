@@ -116,7 +116,43 @@ namespace IntegratedMagic {
         }
     }
 
-    void SlotCooldownTracker::Update(float dt) {
+    void SlotCooldownTracker::StartFromVoiceTimer(float currentRemaining, bool powersOnly) {
+        const auto found = FindEquippedVoiceSlot();
+        MAGIC_DEBUG_LOG(
+            "[Cooldown] justStarted: voiceTimer={:.1f}s found.slot={} found.formID={:#010x} found.isPower={}",
+            currentRemaining, found.slot, found.formID, found.isPower);
+        if (powersOnly && !found.isPower) return;
+        if (found.slot >= 0 && found.slot < kMaxTrackedSlots) {
+            auto& st = _slots[found.slot];
+            st.trackedFormID = found.formID;
+            st.isPower = found.isPower;
+            st.onCooldown = true;
+            st.justFinished = false;
+
+            if (found.isPower) {
+                st.variationIndex = -1;
+                st.totalCooldown = currentRemaining;
+                st.remainingCooldown = currentRemaining;
+                MAGIC_DEBUG_LOG("[Cooldown] power start: slot={} formID={:#010x} total={:.1f}s", found.slot,
+                                found.formID, currentRemaining);
+            } else {
+                const auto used = InferUsedVariation(found.formID, currentRemaining);
+                st.variationIndex = used.index;
+                st.totalCooldown = used.totalCooldown;
+                st.remainingCooldown = currentRemaining;
+                MAGIC_DEBUG_LOG(
+                    "[Cooldown] shout start: slot={} shoutID={:#010x} remaining={:.3f} "
+                    "variation={} total={:.3f} raw={:.3f}",
+                    found.slot, found.formID, currentRemaining, used.index, used.totalCooldown, used.rawRecovery);
+            }
+        }
+    }
+
+    void SlotCooldownTracker::NoteVoiceRise(float value) {
+        if (value > kCooldownEpsilon) StartFromVoiceTimer(value, true);
+    }
+
+    void SlotCooldownTracker::Update(float dt, bool trackVoiceTimer) {
         const float currentRemaining = GetRemainingShoutCooldown();
         const bool wasCoolingDown = _prevRemainingCooldown > kCooldownEpsilon;
         const bool isCoolingDown = currentRemaining > kCooldownEpsilon;
@@ -127,35 +163,8 @@ namespace IntegratedMagic {
             s.justFinished = false;
         }
 
-        if (justStarted) {
-            const auto found = FindEquippedVoiceSlot();
-            MAGIC_DEBUG_LOG("[Cooldown] justStarted: voiceTimer={:.1f}s found.slot={} found.formID={:#010x} found.isPower={}",
-                            currentRemaining, found.slot, found.formID, found.isPower);
-            if (found.slot >= 0 && found.slot < kMaxTrackedSlots) {
-                auto& st = _slots[found.slot];
-                st.trackedFormID = found.formID;
-                st.isPower = found.isPower;
-                st.onCooldown = true;
-                st.justFinished = false;
-
-                if (found.isPower) {
-                    st.variationIndex = -1;
-                    st.totalCooldown = currentRemaining;
-                    st.remainingCooldown = currentRemaining;
-                    MAGIC_DEBUG_LOG("[Cooldown] power start: slot={} formID={:#010x} total={:.1f}s",
-                                    found.slot, found.formID, currentRemaining);
-                } else {
-                    const auto used = InferUsedVariation(found.formID, currentRemaining);
-                    st.variationIndex = used.index;
-                    st.totalCooldown = used.totalCooldown;
-                    st.remainingCooldown = currentRemaining;
-                    MAGIC_DEBUG_LOG("[Cooldown] shout start: slot={} shoutID={:#010x} remaining={:.3f} "
-                                    "variation={} total={:.3f} raw={:.3f}",
-                                    found.slot, found.formID, currentRemaining,
-                                    used.index, used.totalCooldown, used.rawRecovery);
-                }
-            }
-        }
+        // With separate shout cooldowns (spec 013, R6) the timer holds plugin writes: no start from it here.
+        if (justStarted && trackVoiceTimer) StartFromVoiceTimer(currentRemaining, false);
 
         for (int i = 0; i < kMaxTrackedSlots; ++i) {
             auto& st = _slots[i];
@@ -189,6 +198,12 @@ namespace IntegratedMagic {
                                         i, st.trackedFormID, st.totalCooldown);
                     }
                 }
+                continue;
+            }
+
+            // Separate shout cooldowns (spec 013, R6): shout slots take their look from the per-shout store.
+            if (!trackVoiceTimer) {
+                st = {};
                 continue;
             }
 

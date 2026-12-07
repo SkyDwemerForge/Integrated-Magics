@@ -263,6 +263,14 @@ namespace IntegratedMagic {
                 return action;
             }
 
+            // Separate shout cooldowns (spec 013, FR-005): a slot whose own shout is on cooldown ignores the press,
+            // in every mode, with no gear or session change. The active slot was handled above.
+            if (const auto scd = SlotShoutCooldown(slot); scd.onCooldown) {
+                MAGIC_DEBUG_LOG("[Cooldown] shout slot={} press REFUSED: shout={:#010x} remaining={:.1f}s/{:.1f}s",
+                                slot, scd.shoutID, scd.remainingSecs, scd.totalSecs);
+                return action;
+            }
+
             if (_session.active && slot != _session.activeSlot) {
                 if (!CanOverwriteNow()) return action;
 
@@ -273,7 +281,9 @@ namespace IntegratedMagic {
             if (!PrepareSlotEntry(slot, e)) return action;
             action.needsSkipEquipVars = e.needsSkipEquipVars;
 
-            if ((e.shoutSettings.mode == Hold || e.shoutSettings.mode == Automatic) && !_shout.isPower &&
+            // The game's single timer: only while separate shout cooldowns are not effective (spec 013, research R5).
+            if (!Config::MagicConfigAdapter::Get().ShoutCooldownsActive() &&
+                (e.shoutSettings.mode == Hold || e.shoutSettings.mode == Automatic) && !_shout.isPower &&
                 e.player->GetVoiceRecoveryTime() > 0.f) {
                 MAGIC_DEBUG_LOG("[State] OnSlotPressed: shout on cooldown -> early exit");
                 _shout.finished = true;

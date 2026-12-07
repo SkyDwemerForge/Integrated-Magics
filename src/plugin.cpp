@@ -1,3 +1,6 @@
+#include <array>
+#include <string>
+
 #include "Adapters/Inbound/EquipEventAdapter.h"
 #include "Adapters/Inbound/GameEventAdapter.h"
 #include "Application/InputController.h"
@@ -25,6 +28,22 @@
 #endif
 
 namespace {
+    // Separate shout cooldowns (spec 013, research R8): SKSE plugins that already give each shout its own cooldown.
+    // Both would swap the same timer, so the patch stands aside when one is loaded.
+    // TODO(spec 013 R8): add the TISC and Individual Shout Cooldown Remake DLL names (task T002).
+    constexpr std::array<const wchar_t*, 1> kShoutCooldownModDlls{L"IndividualizedShoutCooldowns.dll"};
+
+    void DetectShoutCooldownConflict() {
+        for (const wchar_t* dll : kShoutCooldownModDlls) {
+            if (::GetModuleHandleW(dll) == nullptr) continue;
+            std::string name;
+            for (const wchar_t* c = dll; *c != L'\0'; ++c) name.push_back(static_cast<char>(*c));  // ASCII names
+            spdlog::warn("[Cooldown] separate shout cooldowns disabled: {} detected", name);
+            IntegratedMagic::Config::MagicConfigAdapter::Get().SetShoutCooldownConflict(std::move(name));
+            return;
+        }
+    }
+
     static std::string g_pendingEssPath;
     static std::string g_currentEssPath;
     static bool g_dbLoaded = false;
@@ -107,6 +126,7 @@ namespace {
                 IntegratedMagic::GetMagicConfig().Load();
                 IntegratedMagic::SpellSettingsDB::Get().Load();
                 IntegratedMagic::SpellCooldownFile::Get().Load();
+                DetectShoutCooldownConflict();
                 IntegratedMagic::MENU::Register();
                 Application::InputController::Get().OnConfigChanged();
 
@@ -117,6 +137,7 @@ namespace {
             case SKSE::MessagingInterface::kPostLoadGame: {
                 // Spell cooldowns are not saved: every load starts with none (spec 012, FR-013).
                 Application::SpellSystemController::Get().ClearSpellCooldowns("load");
+                Application::SpellSystemController::Get().ClearShoutCooldowns(Application::ShoutSyncReason::Load);
 
                 const bool ok = ReadPostLoadOk(message);
 
@@ -192,6 +213,7 @@ namespace {
             }
             case SKSE::MessagingInterface::kNewGame: {
                 Application::SpellSystemController::Get().ClearSpellCooldowns("new game");
+                Application::SpellSystemController::Get().ClearShoutCooldowns(Application::ShoutSyncReason::NewGame);
                 break;
             }
             default:

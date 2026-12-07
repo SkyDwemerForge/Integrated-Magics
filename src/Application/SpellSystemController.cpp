@@ -1,12 +1,19 @@
 #include "Application/SpellSystemController.h"
 
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <string>
+
 #include "Adapters/Outbound/EquipSlots.h"
 #include "Adapters/Outbound/MagicEquip.h"
 #include "Adapters/Outbound/RestoreEquip.h"
 #include "Adapters/Outbound/SyntheticInput.h"
+#include "Adapters/Outbound/VoiceTimer.h"
 #include "Application/InputController.h"
 #include "Config/ConfigAdapter.h"
 #include "Config/Slots.h"
+#include "Domain/ShoutCooldowns.h"
 #include "Domain/SlotCooldownTracker.h"
 #include "Domain/SpellCooldowns.h"
 #include "Domain/State.h"
@@ -34,6 +41,35 @@ namespace Application {
         [[maybe_unused]] const char* HandTag(IntegratedMagic::Hand h) {
             return h == IntegratedMagic::Hand::Left ? "L" : "R";
         }
+
+        // Separate shout cooldowns (spec 013, data-model section 4): what the plugin last left in the game's single
+        // voice timer. Not session state: it describes the game's timer, and is reset by ClearShoutCooldowns.
+        struct VoiceSync {
+            float lastWritten{-1.f};        // -1 = nothing written yet (seed pending)
+            float gameEquivalentSecs{0.f};  // what the single timer would hold without the feature (R4)
+            RE::FormID lastVoiceFormID{0};  // to log a target change once
+            bool wasActive{false};          // the effective flag last frame (on/off edges, R7)
+            ShoutSyncReason seedReason{ShoutSyncReason::PatchOn};
+            // The voice form a plugin equip left in this frame, preferred by the end-of-frame write (R4).
+            std::optional<RE::TESForm*> pluginVoiceThisFrame;
+        };
+
+        // Built on first use, never at DLL load (spec 010, research R7).
+        VoiceSync& Sync() {
+            static VoiceSync sync;
+            return sync;
+        }
+
+        // A game timer above what the plugin wrote by more than this is a shout use (R2).
+        constexpr float kShoutRiseSecs = 0.05f;
+        constexpr float kVoiceWriteEpsilonSecs = 0.001f;
+
+        [[maybe_unused]] RE::FormID FormIDOf(const RE::TESForm* form) { return form ? form->GetFormID() : 0; }
+
+        // The voice slot in the [Cooldown] lines: its form ID, or "none" when empty (contract section 5).
+        [[maybe_unused]] std::string VoiceLabel(RE::FormID id) {
+            return id ? std::format("{:#010x}", id) : std::string{"none"};
+        }
     }
 
     SpellSystemController& SpellSystemController::Get() {
@@ -43,6 +79,7 @@ namespace Application {
 
     void SpellSystemController::OnFrame(float dt, bool inputBlocked) const {
         UpdateSpellCooldowns(dt);
+        UpdateShoutCooldowns(dt);
         ConsumeInputExitRequests();
         DispatchSlotEvents();
 
@@ -136,6 +173,9 @@ namespace Application {
             if (autoResult.finalizeAfterExecution)
                 IntegratedMagic::MagicState::Get().FinalizeRestoreSnapshotPlan(autoResult.resetShoutAfterExecution);
         }
+
+        // Separate shout cooldowns (spec 013, R4): last, also in menus, before this frame's events reach the game.
+        WriteVoiceTimer(std::nullopt);
     }
 
     void SpellSystemController::DispatchSlotEvents() const {
@@ -168,7 +208,11 @@ namespace Application {
                 IntegratedMagic::MagicAction::EquipSpellInHand(player, intent.spell, intent.hand, action.skipAnim);
             }
 
-            if (action.shoutToEquip) IntegratedMagic::MagicAction::EquipShoutInVoice(player, action.shoutToEquip);
+            if (action.shoutToEquip) {
+                IntegratedMagic::MagicAction::EquipShoutInVoice(player, action.shoutToEquip);
+                // Before the dispatch: the game judges the new shout by its own time (spec 013, R4).
+                WriteVoiceTimer(action.shoutToEquip);
+            }
 
             if (action.startShoutDispatch) IntegratedMagic::detail::DispatchShout(1.0f, 0.0f);
 
@@ -304,6 +348,7 @@ namespace Application {
         state.DropCooldownStreams();
         HandleForceExitResult(state.ForceExit());
         ClearSpellCooldowns("load");
+        ClearShoutCooldowns(ShoutSyncReason::Load);
         InputController::Get().ResetInputState();
     }
 
@@ -425,6 +470,8 @@ namespace Application {
             if (plan.equipVoiceForm) {
                 IntegratedMagic::MagicAction::EquipShoutInVoice(player, plan.equipVoiceForm);
             }
+            // The restored voice slot gets its own time at once (spec 013, R4); nullptr = left empty.
+            WriteVoiceTimer(plan.equipVoiceForm);
         }
 
         if (!plan.prevExtraEquipped.empty()) {
@@ -598,6 +645,142 @@ namespace Application {
                             caster ? static_cast<int>(caster->state.get()) : -1);
             HandleExitAllResult(state.OnCooldownStreamEnded(hand));
         }
+    }
+
+    void SpellSystemController::ClearShoutCooldowns(ShoutSyncReason reason) const {
+        auto& sync = Sync();
+        const std::size_t n = IntegratedMagic::ShoutCooldowns::Get().Clear();
+        sync.lastWritten = -1.f;
+        sync.gameEquivalentSecs = 0.f;
+        sync.lastVoiceFormID = 0;
+        sync.seedReason = reason;
+        sync.pluginVoiceThisFrame.reset();
+        if (n > 0) MAGIC_DEBUG_LOG("[Cooldown] shout cooldowns cleared ({}): {}", ToString(reason), n);
+    }
+
+    void SpellSystemController::UpdateShoutCooldowns(float dt) const {
+        using namespace IntegratedMagic;
+        auto& sync = Sync();
+        auto* player = RE::PlayerCharacter::GetSingleton();
+
+        // Off: no read, no write. The off edge hands the game the time its single timer would hold (FR-012). Nothing
+        // is written if the plugin never took the timer over (the seed was still pending).
+        if (!Config::MagicConfigAdapter::Get().ShoutCooldownsActive()) {
+            if (sync.wasActive) {
+                sync.wasActive = false;
+                if (player && sync.lastWritten >= 0.f) {
+                    VoiceTimer::Write(player, sync.gameEquivalentSecs);
+                    MAGIC_DEBUG_LOG("[Cooldown] patch off -> voice timer={:.1f}s (game-equivalent)",
+                                    sync.gameEquivalentSecs);
+                }
+                ClearShoutCooldowns(ShoutSyncReason::PatchOff);
+            }
+            return;
+        }
+
+        if (!sync.wasActive) {
+            sync.wasActive = true;
+            sync.lastWritten = -1.f;
+            sync.seedReason = ShoutSyncReason::PatchOn;
+            sync.pluginVoiceThisFrame.reset();
+        }
+        if (!player) return;
+
+        auto* ui = RE::UI::GetSingleton();
+        const bool paused = ui && ui->GameIsPaused();
+        const float game = VoiceTimer::Read(player);
+        auto& store = ShoutCooldowns::Get();
+
+        // The seed (R7): the running single timer goes to the shout that started it, on the first unpaused frame.
+        if (sync.lastWritten < 0.f) {
+            if (paused) return;
+            const auto used = game > kShoutRiseSecs ? VoiceTimer::CurrentShout(player) : std::nullopt;
+            if (used) {
+                const float total = VoiceTimer::InferTotal(used->shoutID, game);
+                const int words = used->words > 0 ? used->words : VoiceTimer::InferWords(used->shoutID, total);
+                store.Seed(used->shoutID, game, total, words);
+                MAGIC_DEBUG_LOG(
+                    "[Cooldown] shout seeded ({}): shout={:#010x} remaining={:.1f}s total={:.1f}s source={}",
+                    ToString(sync.seedReason), used->shoutID, game, total,
+                    used->fromCurrentShout ? "currentShout" : "voice");
+            } else {
+                MAGIC_DEBUG_LOG("[Cooldown] shout seed: nothing (timer={:.1f}s voice={})", game,
+                                VoiceLabel(FormIDOf(VoiceTimer::VoiceForm(player))));
+            }
+            sync.gameEquivalentSecs = game;
+            sync.lastWritten = game;
+            sync.lastVoiceFormID = 0;
+            return;
+        }
+
+        // A rise above what the plugin wrote is a use (R2). A power in the voice slot is never a shout: the slot
+        // tracker's power path gets it (R6, FR-010).
+        if (game > sync.lastWritten + kShoutRiseSecs) {
+            auto* voice = VoiceTimer::VoiceForm(player);
+            const bool powerInVoice = voice && voice->As<RE::SpellItem>();
+            const auto used = powerInVoice ? std::nullopt : VoiceTimer::CurrentShout(player);
+            if (used) {
+                const int words = used->words > 0 ? used->words : VoiceTimer::InferWords(used->shoutID, game);
+                store.Start(used->shoutID, game, words);
+                MAGIC_DEBUG_LOG("[Cooldown] shout start: shout={:#010x} words={} total={:.1f}s source={}",
+                                used->shoutID, words > 0 ? std::to_string(words) : std::string{"?"}, game,
+                                used->fromCurrentShout ? "currentShout" : "voice");
+            } else {
+                MAGIC_DEBUG_LOG("[Cooldown] shout rise ignored: value={:.1f}s voice={} (no shout)", game,
+                                VoiceLabel(FormIDOf(voice)));
+                SlotCooldownTracker::Get().NoteVoiceRise(game);
+            }
+            sync.gameEquivalentSecs = game;
+            sync.lastWritten = game;
+        }
+
+        // The clock (R3): the frame delta, only while the game is not paused.
+        if (!paused) {
+            for ([[maybe_unused]] const auto& e : store.Tick(dt)) {
+                MAGIC_DEBUG_LOG("[Cooldown] shout end: shout={:#010x} after {:.1f}s", e.shoutID, e.totalSecs);
+            }
+            sync.gameEquivalentSecs = std::max(0.f, sync.gameEquivalentSecs - dt);
+        }
+    }
+
+    void SpellSystemController::WriteVoiceTimer(std::optional<RE::TESForm*> voice) const {
+        using namespace IntegratedMagic;
+        auto& sync = Sync();
+        if (!Config::MagicConfigAdapter::Get().ShoutCooldownsActive() || sync.lastWritten < 0.f) return;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) return;
+
+        const bool pluginEquip = voice.has_value();
+        if (pluginEquip) {
+            sync.pluginVoiceThisFrame = voice;
+        } else if (sync.pluginVoiceThisFrame) {
+            voice = sync.pluginVoiceThisFrame;
+            sync.pluginVoiceThisFrame.reset();
+        }
+        RE::TESForm* form = voice ? *voice : VoiceTimer::VoiceForm(player);
+
+        // Never hide a rise the next frame has to detect (R2).
+        const float current = VoiceTimer::Read(player);
+        if (current > sync.lastWritten + kShoutRiseSecs) return;
+
+        // A shout gets its own time; a power or nothing gets what the single timer would hold (R4).
+        const auto* shout = form ? form->As<RE::TESShout>() : nullptr;
+        float target = sync.gameEquivalentSecs;
+        if (shout) {
+            const auto e = ShoutCooldowns::Get().Get(shout->GetFormID());
+            target = e ? e->remainingSecs : 0.f;
+        }
+        if (std::abs(current - target) > kVoiceWriteEpsilonSecs) VoiceTimer::Write(player, target);
+        sync.lastWritten = target;
+
+        const RE::FormID formID = FormIDOf(form);
+        if (pluginEquip) {
+            MAGIC_DEBUG_LOG("[Cooldown] voice timer: plugin equip voice={} -> {:.1f}s", VoiceLabel(formID), target);
+        } else if (formID != sync.lastVoiceFormID) {
+            MAGIC_DEBUG_LOG("[Cooldown] voice timer: voice={} -> {:.1f}s ({})", VoiceLabel(formID), target,
+                            shout ? "shout" : "game-equivalent");
+        }
+        sync.lastVoiceFormID = formID;
     }
 
     void SpellSystemController::OnCastInterrupted(RE::MagicSystem::CastingSource src, RE::MagicItem* spell,

@@ -1,5 +1,7 @@
 #pragma once
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "Config/Config.h"
@@ -49,6 +51,11 @@ namespace IntegratedMagic::Config {
         bool SkipEquipAnimationOnReturn() const override;
         bool SkipChanneling() const override;
         bool SpellCooldownsEnabled() const override;
+        bool SeparateShoutCooldowns() const override;
+        bool ShoutCooldownsActive() const override;
+        std::string_view ShoutCooldownConflict() const override;
+        // Adapter only, not on the port: called once by plugin.cpp at kDataLoaded (spec 013, research R8).
+        void SetShoutCooldownConflict(std::string name);
         float SpellCooldownSecs(SpellType type, SpellLevel level) const override;
         CooldownValue ResolveCooldown(const RE::MagicItem* spell) const override;
         [[nodiscard]] std::optional<SpellSettings> GetSpellSettings(std::uint32_t formID) const override;
@@ -61,5 +68,6 @@ namespace IntegratedMagic::Config {
         [[nodiscard]] MagicConfig& Cfg() const;
 
         SaveSpellSlots m_currentSlots{};
+        std::string _shoutCooldownConflict;  // empty = none
     };
 }

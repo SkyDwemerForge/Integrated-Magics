@@ -124,6 +124,16 @@ namespace IntegratedMagic::Config {
 
     bool MagicConfigAdapter::SpellCooldownsEnabled() const { return Cfg().spellCooldownsPatch; }
 
+    bool MagicConfigAdapter::SeparateShoutCooldowns() const { return Cfg().separateShoutCooldownsPatch; }
+
+    bool MagicConfigAdapter::ShoutCooldownsActive() const {
+        return SeparateShoutCooldowns() && _shoutCooldownConflict.empty();
+    }
+
+    std::string_view MagicConfigAdapter::ShoutCooldownConflict() const { return _shoutCooldownConflict; }
+
+    void MagicConfigAdapter::SetShoutCooldownConflict(std::string name) { _shoutCooldownConflict = std::move(name); }
+
     float MagicConfigAdapter::SpellCooldownSecs(SpellType type, SpellLevel level) const {
         const int t = CooldownTypeIndex(type);
         const auto l = static_cast<std::size_t>(std::to_underlying(level));
