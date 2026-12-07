@@ -308,6 +308,19 @@ namespace IntegratedMagic {
         return result;
     }
 
+    bool MagicState::PartnerCarriesDualCast(Hand hand) const {
+        if (!_session.isDualCasting) return false;
+        const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
+        const auto& partner = ModeFor(other);
+        if (partner.finished || partner.autoCastPhase <= AutoCastPhase::StartRequested) return false;
+
+        auto* player = GetPlayer();
+        if (!player) return false;
+        const auto* c = GetMagicCaster(player, IsLeft(other) ? RE::MagicSystem::CastingSource::kLeftHand
+                                                             : RE::MagicSystem::CastingSource::kRightHand);
+        return IsDualCastingCaster(c) && !IsCasterIdle(c);
+    }
+
     PumpCastPhaseResult MagicState::PumpCastPhase(Hand hand, float dt) {
         PumpCastPhaseResult result{};
         auto& hm = ModeFor(hand);
@@ -339,7 +352,15 @@ namespace IntegratedMagic {
                                     IsLeft(hand) ? "L" : "R", hm.equipAnimGraceSecs,
                                     hm.equipAnimGraceSecs >= kMaxEquipAnimGraceSecs ? "cap reached" : "animation done");
                 }
+                [[maybe_unused]] const float prev = hm.startFailSecs;
                 hm.startFailSecs += step;
+#ifdef MAGIC_DEBUG_LOGGING
+                if (prev < kMaxCastStartSecs && hm.startFailSecs >= kMaxCastStartSecs && PartnerCarriesDualCast(hand)) {
+                    MAGIC_DEBUG_LOG("[FLOW] PumpAutomatic: hand={} idle, partner carries the dual cast -> retry bound "
+                                    "skipped",
+                                    IsLeft(hand) ? "L" : "R");
+                }
+#endif
             }
         }
 
@@ -886,11 +907,13 @@ namespace IntegratedMagic {
         using enum Hand;
 
         // Retry bound (spec 005, Q2, R7): a plugin-cast hand with no stable cast after kMaxCastStartSecs ends the
-        // session through the same exit as the safety timeout. ForceExit ends both hands in dual cast.
+        // session through the same exit as the safety timeout. ForceExit ends both hands in dual cast. A hand left idle
+        // because its partner carries the dual cast (dual-cast perk, spec 014) is not a failed start: a concentration
+        // dual cast outlives the bound and was ended by it (spec 015, clarification of 2026-12-07).
         for (const Hand h : {Left, Right}) {
             const auto& hm = ModeFor(h);
             if (_session.active && IsPluginCast(hm) && hm.autoCastPhase == AutoCastPhase::StartRequested &&
-                hm.startFailSecs >= kMaxCastStartSecs) {
+                hm.startFailSecs >= kMaxCastStartSecs && !PartnerCarriesDualCast(h)) {
                 MAGIC_DEBUG_LOG("[FLOW] PumpAutomatic: hand={} cast did not start in {:.2f}s -> ForceExit",
                                 IsLeft(h) ? "L" : "R", hm.startFailSecs);
                 mergeForceExit(ForceExit());

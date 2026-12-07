@@ -286,6 +286,9 @@ namespace IntegratedMagic {
             return spell ? spell->GetFormID() : 0u;
         }
 
+        // Dual cast with the dual-cast perk: the game casts through one caster, flagged kDualCasting, while the other
+        // hand's caster stays idle. True for that idle hand while its partner carries the cast (spec 014 R2, spec 015).
+        [[nodiscard]] bool PartnerCarriesDualCast(Hand hand) const;
         [[nodiscard]] PumpCastPhaseResult PumpCastPhase(Hand hand, float dt);
         StateExitResult PumpSpellFireFinalize(float dt);
         bool RequestAutoAttackStart(Hand hand, bool clearWaitAfterEquip);

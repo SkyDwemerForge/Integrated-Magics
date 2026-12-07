@@ -644,8 +644,14 @@ namespace Application {
             const auto* caster =
                 IntegratedMagic::GetMagicCaster(player, hand == Left ? RE::MagicSystem::CastingSource::kLeftHand
                                                                      : RE::MagicSystem::CastingSource::kRightHand);
-            const bool streaming = caster && caster->state.get() == RE::MagicCaster::State::kCasting &&
-                                   caster->currentSpell && caster->currentSpell->GetFormID() == *id;
+            // StartCastImpl reports the cast while the caster is still in kUnk04 (pre-start), before kCharging and
+            // kCasting: all three are the stream. Testing kCasting alone ended every stream on the next frame, which
+            // started the cooldown at the cast start (spec 015, in-game run of 2026-12-07).
+            using CasterState = RE::MagicCaster::State;
+            const auto cs = caster ? std::to_underlying(caster->state.get()) : 0;
+            const bool streaming = caster && cs >= std::to_underlying(CasterState::kUnk04) &&
+                                   cs <= std::to_underlying(CasterState::kCasting) && caster->currentSpell &&
+                                   caster->currentSpell->GetFormID() == *id;
             if (streaming) continue;
 
             MAGIC_DEBUG_LOG("[Cooldown] stream end: hand={} spell={:#010x} caster={}", HandTag(hand), *id,
