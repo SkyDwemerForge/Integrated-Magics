@@ -1230,7 +1230,42 @@ namespace IntegratedMagic {
         return true;
     }
 
+    void MagicState::StartSlotCooldown(int slot) {
+        auto& cfg = Config::MagicConfigAdapter::Get();
+        if (!cfg.SpellCooldownsEnabled() || slot < 0 || Slots::IsShoutSlot(slot)) return;
+
+        // The spells this activation equipped, even if the assignment changed during the session; the assignment is
+        // the fallback for a flush outside that session (research R2).
+        const bool fromSession = _session.active && _session.activeSlot == slot;
+        const std::uint32_t l = fromSession ? _session.activeLeftID : Slots::GetSlotSpell(slot, Hand::Left);
+        const std::uint32_t r = fromSession ? _session.activeRightID : Slots::GetSlotSpell(slot, Hand::Right);
+        // Both hands must hold a spell. The same spell in both hands (dual cast) counts too: max(a, a) + 50% × a. A
+        // single spell or a two-handed spell (left entry only) is not a two-spell slot.
+        if (l == 0 || r == 0) return;
+
+        const auto* spellL = RE::TESForm::LookupByID<RE::SpellItem>(l);
+        const auto* spellR = RE::TESForm::LookupByID<RE::SpellItem>(r);
+        if (!spellL || !spellR) return;
+
+        const float a = cfg.ResolveCooldown(spellL).secs;
+        const float b = cfg.ResolveCooldown(spellR).secs;
+        const float secs = TwoSpellSlotCooldownSecs(a, b);
+        if (secs <= 0.f) return;
+
+        auto& store = SpellCooldowns::Get();
+        if (store.StartSlot(slot, secs, l, r)) {
+            MAGIC_DEBUG_LOG("[Cooldown] slot start: slot={} L={:#010x} ({:.1f}s) R={:#010x} ({:.1f}s) -> {:.1f}s", slot,
+                            l, a, r, b, secs);
+        } else {
+            MAGIC_DEBUG_LOG("[Cooldown] slot already running: slot={} remaining={:.1f}s", slot,
+                            store.GetSlot(slot) ? store.GetSlot(slot)->remainingSecs : 0.f);
+        }
+    }
+
     StateExitResult MagicState::OnSpellReleased(Hand hand, std::uint32_t spellID, int slot) {
+        // The slot cooldown (spec 015) does not depend on the released spell's own cooldown; the spec 012 hand rule
+        // below is unchanged (research R8).
+        StartSlotCooldown(slot);
         if (!StartSpellCooldown(spellID, slot)) return {};
         return ApplyCooldownHandRule(hand, spellID, slot);
     }
@@ -1293,6 +1328,14 @@ namespace IntegratedMagic {
                 info.totalSecs = e->totalSecs;
             }
         }
+        // The slot's own cooldown (spec 015), kept across reassignments.
+        if (const auto s = store.GetSlot(slot); s && (!info.onCooldown || s->remainingSecs > info.remainingSecs)) {
+            info.onCooldown = true;
+            info.fromSlot = true;
+            info.spellID = 0;
+            info.remainingSecs = s->remainingSecs;
+            info.totalSecs = s->totalSecs;
+        }
         if (info.onCooldown) {
             info.progress =
                 info.totalSecs > 0.f ? std::clamp(1.f - info.remainingSecs / info.totalSecs, 0.f, 1.f) : 1.f;
@@ -1348,6 +1391,8 @@ namespace IntegratedMagic {
         const std::uint32_t id = std::exchange(hm.cooldownStreamID, 0u);
         const int slot = std::exchange(hm.cooldownStreamSlot, -1);
         MAGIC_DEBUG_LOG("[Cooldown] stream flushed: hand={} spell={:#010x} (hand ended)", IsLeft(hand) ? "L" : "R", id);
+        // A flushed concentration stream is a release too, and this path does not go through OnSpellReleased.
+        StartSlotCooldown(slot);
         StartSpellCooldown(id, slot);
     }
 

@@ -603,9 +603,12 @@ namespace Application {
 
     void SpellSystemController::ClearSpellCooldowns([[maybe_unused]] std::string_view reason) const {
         const int watches = IntegratedMagic::MagicState::Get().DropCooldownStreams();
-        const std::size_t n = IntegratedMagic::SpellCooldowns::Get().Clear();
+        auto& store = IntegratedMagic::SpellCooldowns::Get();
+        [[maybe_unused]] const std::size_t slots = store.SlotCount();
+        const std::size_t n = store.Clear();
         if (n + static_cast<std::size_t>(watches) > 0) {
-            MAGIC_DEBUG_LOG("[Cooldown] cleared ({}): {} cooldown(s), {} stream watch(es) dropped", reason, n, watches);
+            MAGIC_DEBUG_LOG("[Cooldown] cleared ({}): {} cooldown(s), {} slot cooldown(s), {} stream watch(es) dropped",
+                            reason, n - slots, slots, watches);
         }
     }
 
@@ -625,6 +628,10 @@ namespace Application {
         if (!(ui && ui->GameIsPaused())) {
             for ([[maybe_unused]] const auto& e : store.Tick(dt)) {
                 MAGIC_DEBUG_LOG("[Cooldown] end: spell={:#010x} after {:.1f}s", e.spellID, e.totalSecs);
+            }
+            // Two-spell slot cooldowns (spec 015), on the same clock.
+            for ([[maybe_unused]] const auto& e : store.TickSlots(dt)) {
+                MAGIC_DEBUG_LOG("[Cooldown] slot end: slot={} after {:.1f}s", e.slot, e.totalSecs);
             }
         }
 

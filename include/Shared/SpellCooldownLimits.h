@@ -66,6 +66,15 @@ namespace IntegratedMagic {
         return std::clamp(s, 0.f, kMaxSpellCooldownSecs);
     }
 
+    // Spec 015: a slot with a spell in each hand (two different spells, or the same one dual cast) waits for the longer
+    // spell plus half of the other. The inputs are
+    // already clamped to 0-600 s, so the result is at most 900 s and needs no clamp.
+    inline constexpr float kTwoSpellSlotBonusFraction = 0.5f;
+
+    [[nodiscard]] constexpr float TwoSpellSlotCooldownSecs(float a, float b) {
+        return std::max(a, b) + kTwoSpellSlotBonusFraction * std::min(a, b);
+    }
+
     // A resolved cooldown: its length and where it came from (for the logs).
     struct CooldownValue {
         float secs{0.f};
