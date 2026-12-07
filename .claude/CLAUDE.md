@@ -87,6 +87,7 @@ Call-site hooks (`Hook::stl::write_call` / `write_jmp` in `extern/Detours/HookUt
 | `IntegratedMagic::SpellSettingsDB::Get()` | Global per-spell activation mode settings |
 | `IntegratedMagic::SpellCooldowns::Get()` | Running spell cooldowns, keyed by spell (spec 012) |
 | `IntegratedMagic::SpellCooldownFile::Get()` | Per-spell cooldown values from `SpellCooldowns.txt` (spec 012) |
+| `IntegratedMagic::ShoutCooldowns::Get()` | Running shout cooldowns, keyed by shout (spec 013) |
 
 > **Note:** Spell assignment is done via free functions in `IntegratedMagic::MagicAssign` (see `include/Shared/AssignService.h`): `ComputeSpellAssignment`, `ComputeShoutAssignment`, `ComputeClearHand`, `ComputeClearShout`. These are not a singleton.
 
@@ -223,7 +224,7 @@ For `Automatic` (and `Hold` with `wantAutoAttack`), the plugin drives the cast v
 
 ## Spell cooldowns (spec 012)
 
-An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a slot is blocked in every slot for its cooldown. Shouts and powers keep the game's own cooldowns (`SlotCooldownTracker`). See `specs/012-spell-cooldowns/`.
+An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a slot is blocked in every slot for its cooldown. Shouts and powers keep the game's own cooldowns (`SlotCooldownTracker`), unless separate shout cooldowns are on ([spec 013](#separate-shout-cooldowns-spec-013)). See `specs/012-spell-cooldowns/`.
 
 - **The release** (`SpellSystemController::OnCastStarted` → `NoteSpellRelease`, after the original `StartCastImpl` ran):
   - **Cast and Bound spells**: released at `StartCastImpl` → `MagicState::OnSpellReleased`.
@@ -243,6 +244,28 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
 - **The clears** (`ClearSpellCooldowns`: drop the watches, then `SpellCooldowns::Clear()`): `kPostLoadGame`, `kNewGame`, `NotifyLoadGame` (`TESLoadGameEvent`, which drops the watches before its `ForceExit`), and the first frame the patch is seen off.
 - **The look**: `HudController` fills `onCooldown` / `cooldownProgress` of spell slots from `SlotSpellCooldown` (the spell that ends last), and `justFinishedCooldown` on the on → off edge; a change of `SpellCooldowns::ClearCount()` resets that edge, so a clear never pulses. The popup passes the cooldown to `DrawSlotVisual` only while the patch is on.
 - **Logs** (`[Cooldown]`, debug): `release`, `stream start|end|flushed`, `release ignored`, `start`, `none`, `already running`, `hand=<L|R> mode=<Hold|Press> released with cooldown -> finish + finalize[ (dual)][ (after fire)]`, `charge skipped -> hand rule after the fire`, `end`, `slot=<s> press REFUSED`, `cleared (<reason>)`. Always on: the file summary `[Cooldown] file: <k> spell cooldown(s) loaded, <s> line(s) skipped (<path>)` and one warning per bad line.
+
+---
+
+## Separate shout cooldowns (spec 013)
+
+An opt-in patch (`separateShoutCooldownsPatch`, off by default): each player shout has its own cooldown, so using one shout does not block another, from slots and with the game's shout key alike. Powers are unchanged. See `specs/013-separate-shout-cooldowns/`.
+
+- **The technique (the swap)**: the game has one voice recovery timer (`HighProcessData::voiceRecoveryTime`). The plugin keeps one running cooldown per shout (`ShoutCooldowns`, Domain, no game types) and writes into the game's timer the remaining time of the shout in the voice slot. The game then judges every shout by its own time, with its own refusal and meter. No hook, no address.
+- **The effective flag**: `IPatchSettings::ShoutCooldownsActive()` = the flag and no conflicting mod. Every runtime path reads it; with it false nothing reads or writes the timer and every old path runs as before.
+- **The frame** (`SpellSystemController`, sync state in a function-local `VoiceSync`):
+  1. `UpdateShoutCooldowns(dt)`, right after `UpdateSpellCooldowns`: the on/off edges, the seed, the detection, the clock.
+  2. `DispatchSlotEvents`: the gate reads the store; after `EquipShoutInVoice` and before `DispatchShout`, `WriteVoiceTimer(<form>)` writes the new shout's time at once. `ExecuteRestoreSnapshotPlan` does the same after the voice restore (`nullptr` = left empty).
+  3. `WriteVoiceTimer(std::nullopt)` last in `OnFrame`, outside the `inputBlocked` block (it runs in menus).
+- **Detection** (R2): the game's timer above the last written value + 0.05 s is a use. The shout is `high->currentShout` (its variation gives the words), else the voice slot's shout; the length is the game's own value (words × Shout Recovery). A power in the voice slot is never a shout: `SlotCooldownTracker::NoteVoiceRise` gets it (power branch only).
+- **What is written** (R4): for a shout, its store entry's remaining time, or 0; for a power or nothing, the "game-equivalent" time (the last rise, counted down), which is what the single timer would hold. A write never hides a rise not yet detected.
+- **The clock** (R3): the input frame delta, only while `!UI::GameIsPaused()`.
+- **The gate** (`OnSlotPressed`, shout branch): after the "active slot pressed again" block, a slot whose `SlotShoutCooldown` is on cooldown ignores the press in every mode. The old Hold/Automatic early exit on `GetVoiceRecoveryTime() > 0` runs only while the patch is not effective.
+- **The tracker bypass** (R6): `SlotCooldownTracker::Update(dt, trackVoiceTimer)` with `trackVoiceTimer = !ShoutCooldownsActive()`: no start from the timer's rise, shout slots reset; power slots tick and finish as before.
+- **The look**: `HudController` fills shout slots from `SlotShoutCooldown`, with its own `ClearCount` pulse guard, and sets `SlotView::onShoutCooldown`; the popup shows a slot's cooldown when the spell cooldown patch is on or `onShoutCooldown` is set, so power slots look as before.
+- **Edges** (R7): load (`kPostLoadGame`, `NotifyLoadGame`) and new game call `ClearShoutCooldowns(ShoutSyncReason::Load|NewGame)`; the store is not saved. The next unpaused frame seeds: a game timer above 0 goes to `CurrentShout` (the shout that started it). The on edge seeds the same way. The off edge writes the game-equivalent time back (only if the plugin had taken the timer over) and clears.
+- **Conflicts** (R8): at `kDataLoaded`, `plugin.cpp` looks for `kShoutCooldownModDlls` with `GetModuleHandleW`; a hit sets `MagicConfigAdapter::SetShoutCooldownConflict(<dll>)`, logs an always-on warning, and the Patches tab greys the toggle with a warning line.
+- **Logs** (`[Cooldown]`, debug): `shout start`, `shout rise ignored`, `shout end`, `shout slot=<s> press REFUSED`, `voice timer: voice=<id> -> <s>s (<shout|game-equivalent>)` (on a target change), `voice timer: plugin equip voice=<id> -> <s>s`, `shout seeded (<reason>)` / `shout seed: nothing`, `shout cooldowns cleared (<reason>)`, `patch off -> voice timer=<s>s (game-equivalent)`. Always on: `[Cooldown] separate shout cooldowns disabled: <dll> detected`.
 
 ---
 
@@ -347,6 +370,8 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
 - `ForceChargeComplete(player, hand)` — Skip Channeling: zeroes the hand caster's `castingTimer` so the charge completes now (no magicka write)
 - `DrainMagicka(player, amount)` — Skip Channeling: after the spell fired, drains the charge cost the skipped charge left unpaid. Clamped so magicka never goes below 0
 
+**`VoiceTimer`** (`include/Adapters/Outbound/VoiceTimer.h`, spec 013) — the player's voice recovery timer: `Read`, `Write` (only `SpellSystemController` calls it), `CurrentShout` (`high->currentShout`, else the voice slot's shout), `VoiceForm`, `InferWords`, `InferTotal`.
+
 **`Outbound::RestoreOneHand` / `ReequipPrevExtraEquipped`** (`include/Adapters/Outbound/RestoreEquip.h`) — restores items from `RestoreContext::snapshot`. Handles per-hand objects, spells, shout, and extra worn items.
 
 **`SyntheticInput` / `detail::DispatchAttack` / `detail::DispatchShout`** (`include/Adapters/Outbound/SyntheticInput.h`) — injects synthetic attack/release input events into the game's input queue to trigger auto-cast without user pressing buttons.
@@ -363,6 +388,7 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
 - `requireExclusiveHotkeyPatch` — exclusive hotkey detection (see Input system)
 - `pressBothAtSamePatch` — simultaneous key window detection (see Input system)
 - `spellCooldownsPatch` — spell cooldowns (spec 012): a spell released from a slot is blocked from slots for its cooldown (see [Spell cooldowns](#spell-cooldowns-spec-012))
+- `separateShoutCooldownsPatch` (`[Patches] SeparateShoutCooldownsPatch`) — separate shout cooldowns (spec 013): each shout has its own cooldown. The port also exposes `ShoutCooldownsActive()` (flag && no conflicting mod, what every runtime path reads) and `ShoutCooldownConflict()` (see [Separate shout cooldowns](#separate-shout-cooldowns-spec-013))
 - `skipChannelingPatch` — instantly completes the charge of `Cast` / `Bound` spells cast automatically (Automatic, or Press with auto-attack) via `MagicAction::ForceChargeComplete`; the part of the cost the skipped charge did not drain is charged after the spell fires (`MagicAction::DrainMagicka`), so the total equals the vanilla cost
 
 **`include/Config/Ports/`** — sub-configs: `InputBindings`, `SlotAssignments`, `SpellSettings`, `HudSettings`, `PatchSettings`.
@@ -393,7 +419,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 
 **`PopupDrawer`** — renders the assignment popup when HUD toggle is pressed while Magic Menu is open. Clicking a slot circle calls `MagicAssign::ComputeSpellAssignment(slot, hand, existingLeftID)`.
 
-**`SlotCooldownTracker`** (`include/Domain/SlotCooldownTracker.h`) — tracks per-slot cooldown progress for the HUD ring display.
+**`SlotCooldownTracker`** (`include/Domain/SlotCooldownTracker.h`) — tracks per-slot cooldown progress for the HUD ring display. Shout slots all follow the game's single voice timer (it blocks every shout), with the length of the shout that set it (`VoiceCooldown`); power slots keep their own. While separate shout cooldowns are effective it does not track shout slots (spec 013); `SlotView::onShoutCooldown` then marks a shout slot whose shout is on cooldown, which the popup shows.
 
 **Spell name size** (`src/UI/FontLoader.cpp`, `include/UI/HudTextUtil.h`; see `specs/011-spell-name-font-size/`).
 - **The setting**: `StyleConfig::spellNameScale`, `styles.ini` `[HUD]` `SpellNameScale`, 0.5–2.0 in steps of 0.05. Load and the menu ("Size (%)" under "Padding") both go through `NormalizeSpellNameScale`. 1.0 is today's look.
@@ -464,6 +490,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 | Global spell settings (mode, auto-attack) | `include/Persistence/SpellSettingsDB.h` |
 | Slot fails with weapons drawn and a weapon or shield in a hand (draw restarts, `cast did not start`) | `src/Domain/MagicStatePump.cpp` (`PumpCastPhase` equip-animation pause, `PumpAutomatic` retry bound), `include/Shared/HandDiagnostics.h`. Check the `Activation hands:` / `Press hands:` lines first (`eq=1/0` = the game's equip animation is playing). See `specs/007-fix-drawn-weapon-cast/` |
 | A spell goes on cooldown wrongly, never does, or a slot stays blocked (spell cooldowns) | `src/Domain/SpellCooldowns.cpp`, `src/Domain/MagicStatePump.cpp` (`OnSpellReleased`, `ApplyCooldownHandRule`, the stream API, `OnSpellFired` `pressActive` branch), `src/Domain/MagicStateSlot.cpp` (gate, `FinishHand` flush), `src/Application/SpellSystemController.cpp` (`NoteSpellRelease`, `UpdateSpellCooldowns`, `ClearSpellCooldowns`), `src/Config/ConfigAdapter.cpp` (`ResolveCooldown`), `src/Persistence/SpellCooldownFile.cpp`. Check the `[Cooldown]` lines first (`specs/012-spell-cooldowns/`) |
+| A shout is blocked wrongly, or one shout blocks another (separate shout cooldowns) | `src/Application/SpellSystemController.cpp` (`UpdateShoutCooldowns`, `WriteVoiceTimer`, `ClearShoutCooldowns`), `src/Adapters/Outbound/VoiceTimer.cpp`, `src/Domain/ShoutCooldowns.cpp`, `src/Domain/MagicStateSlot.cpp` (shout gate, old early exit), `src/Domain/MagicStatePump.cpp` (`SlotShoutCooldown`), `src/Domain/SlotCooldownTracker.cpp` (bypass, `NoteVoiceRise`), `src/Application/HudController.cpp`, `src/UI/Popupdrawer.cpp`, `src/plugin.cpp` (conflict list, clears). Check the `[Cooldown] shout` / `voice timer` lines first (`specs/013-separate-shout-cooldowns/`) |
 | The debug build fails to load (`fatal error occurred while loading plugin`), or another start-up fault | `src/plugin.cpp` (`LoadPlugin`, the load fault report), `src/Hooks.cpp`. Check the last `[Startup]` / `[Hooks] installing` line and the `[Startup] load fault:` lines first. A `game module base=0x0` means a static object reached the game at DLL load. See `specs/010-fix-debug-build-define/` (research R7) |
 
 ---
@@ -507,4 +534,6 @@ Key prefixes in logs:
 - No namespace-scope or static-member object may call into the game at DLL load: no `RE::BSFixedString`, `REL::Relocation` or `GetSingleton()` in a global initializer. Use a function-local static, which is built on first use. In Debug, CommonLib's `REL::Module::_instance` is constructed after the plugin's static objects, and that resets the module base to 0 for every later address (spec 010, research R7).
 - Every value reset of a `HandMode` goes through `ResetHandMode`, never `_left = {}` / `_right = {}` directly, and `FinishHand` flushes the stream watch: a concentration stream still running when its hand ends starts its cooldown there, and no watch survives into the next session (spec 012).
 - With Skip Channeling, the spell cooldown hand rule never finishes a hand whose skipped charge is still owed; `OnSpellFired` applies it after the drain (spec 012).
+- Only `SpellSystemController` writes the game's voice timer (`VoiceTimer::Write`), and only while `ShoutCooldownsActive()` (spec 013).
+- A plugin equip or restore of the voice slot is followed by `WriteVoiceTimer(<form>)` in the same call, before any shout dispatch (spec 013).
 - In dual-cast mode (`_session.isDualCasting`), both hands must always restart DOWN together. Any UP dispatched for one hand must be paired with an UP for the other in the same frame so both go DOWN on the next frame — otherwise the game's behavior machine exits dual-cast and fires individual casts.
