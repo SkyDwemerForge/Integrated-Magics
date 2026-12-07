@@ -34,6 +34,7 @@ namespace IntegratedMagic::HUD {
         bool hasSpells{};
         bool canCast{};
         bool onCooldown{};
+        bool onShoutCooldown{};  // the slot's shout has a running separate cooldown (spec 013); the popup shows it
         bool justFinishedCooldown{};
         float cooldownProgress{};
 
