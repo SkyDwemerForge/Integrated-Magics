@@ -360,7 +360,8 @@ namespace IntegratedMagic::HUD::PopupDrawer {
             const bool hovIsLeftOnly = hovType == HM::LeftOnlySpell;
             const bool hovIsFullSlot = hovIsShoutOrPow || hovIsTwoHanded;
             // Spell cooldowns (spec 012, R9): the popup shows every slot's cooldown only while the patch is on, so with
-            // it off the popup draws as before.
+            // it off the popup draws as before. A shout slot also shows its own cooldown with separate shout cooldowns
+            // (spec 013, R6), and power slots stay as they were (FR-010).
             const bool showCooldowns = IntegratedMagic::Config::MagicConfigAdapter::Get().SpellCooldownsEnabled();
 
             for (int i = 0; i < n; ++i) {
@@ -368,11 +369,12 @@ namespace IntegratedMagic::HUD::PopupDrawer {
                 const ImVec2 center = {ringCenter.x + relPos[i].x, ringCenter.y + relPos[i].y};
 
                 const RE::FormID dispShoutID = sv.shoutFormID ? sv.shoutFormID : (sv.isTwoHanded ? sv.leftSpellID : 0);
+                const bool slotCooldown = (showCooldowns && sv.onCooldown) || sv.onShoutCooldown;
 
                 SlotDrawer::DrawSlotVisual(dl, center, st.popupSlotRadius, activeSlot == i,
                                            sv.isTwoHanded ? nullptr : sv.rightSpell,
                                            sv.isTwoHanded ? nullptr : sv.leftSpell, dispShoutID, true, true,
-                                           showCooldowns && sv.onCooldown, showCooldowns ? sv.cooldownProgress : 0.f);
+                                           slotCooldown, slotCooldown ? sv.cooldownProgress : 0.f);
 
                 const ImVec2 toCenter = [&]() -> ImVec2 {
                     const float dx = ringCenter.x - center.x;

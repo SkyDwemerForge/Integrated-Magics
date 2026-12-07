@@ -1,9 +1,30 @@
 #pragma once
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
 #include "PCH.h"
 #include "Shared/Hand.h"
 #include "Shared/StateExitResult.h"
 
 namespace Application {
+
+    // Separate shout cooldowns (spec 013, data-model section 4): why the store was cleared or will be seeded.
+    enum class ShoutSyncReason : std::uint8_t { PatchOn, Load, NewGame, PatchOff };
+
+    [[nodiscard]] constexpr std::string_view ToString(ShoutSyncReason r) noexcept {
+        switch (r) {
+            case ShoutSyncReason::PatchOn:
+                return "patch on";
+            case ShoutSyncReason::Load:
+                return "load";
+            case ShoutSyncReason::NewGame:
+                return "new game";
+            case ShoutSyncReason::PatchOff:
+                return "patch off";
+        }
+        return "?";
+    }
 
     class SpellSystemController {
     public:
@@ -34,6 +55,9 @@ namespace Application {
         void OnCastInterrupted(RE::MagicSystem::CastingSource src, RE::MagicItem* spell, bool depleteEnergy) const;
         // Spell cooldowns (spec 012): drops the stream watches and every running cooldown (load, new game, patch off).
         void ClearSpellCooldowns(std::string_view reason) const;
+        // Separate shout cooldowns (spec 013, R7): drops every running shout cooldown; the next unpaused frame seeds
+        // from the game's timer (load, new game, patch off).
+        void ClearShoutCooldowns(ShoutSyncReason reason) const;
 
     private:
         SpellSystemController() = default;
@@ -51,6 +75,12 @@ namespace Application {
         void UpdateSpellCooldowns(float dt) const;
         void NoteSpellRelease(IntegratedMagic::Hand hand, RE::MagicItem* spell,
                               RE::MagicSystem::CastingType type) const;
+        // Separate shout cooldowns (spec 013, R1-R4, R7): the on/off edges, the seed, the detection of a shout use and
+        // the clock. First in OnFrame.
+        void UpdateShoutCooldowns(float dt) const;
+        // Writes the voice slot's own time into the game's single timer (R4). std::nullopt reads the voice slot from
+        // the game (end of OnFrame); a value is what the plugin just left there (nullptr = empty).
+        void WriteVoiceTimer(std::optional<RE::TESForm*> voice) const;
     };
 
 }

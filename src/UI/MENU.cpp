@@ -1345,7 +1345,7 @@ namespace {
                              "When enabled, a spell cast from a slot cannot be cast from any slot again until its\n"
                              "cooldown ends.\n"
                              "The time comes from the table below, or from SpellCooldowns.txt for listed spells.\n"
-                             "Shouts and powers keep the game's own cooldowns.")
+                             "Shouts and powers are not affected; see Separate shout cooldowns for shouts.")
                           .c_str());
         }
 
@@ -1405,6 +1405,41 @@ namespace {
                                             "Per-spell values: SpellCooldowns.txt (see SpellCooldowns.example.txt)")
                                          .c_str());
         ImGuiMCP::EndDisabled();
+    }
+
+    // Separate shout cooldowns (spec 013): the toggle, greyed with a warning while another per-shout cooldown mod is
+    // loaded (research R8).
+    void DrawSeparateShoutCooldownsPatch(IntegratedMagic::MagicConfig& cfg, bool& dirty) {
+        namespace S = IntegratedMagic::Strings;
+
+        const std::string_view conflict = IntegratedMagic::Config::MagicConfigAdapter::Get().ShoutCooldownConflict();
+        const bool hasConflict = !conflict.empty();
+
+        // An unconditional pair (SKSE menu pair rule, spec 006).
+        ImGuiMCP::BeginDisabled(hasConflict);
+        if (bool v = cfg.separateShoutCooldownsPatch;
+            ImGuiMCP::Checkbox(S::Get("Item_SeparateShoutCooldowns", "Separate shout cooldowns").c_str(), &v)) {
+            cfg.separateShoutCooldownsPatch = v;
+            dirty = true;
+        }
+        if (ImGuiMCP::IsItemHovered()) {
+            ImGuiMCP::SetTooltip(
+                "%s",
+                S::Get("Tooltip_SeparateShoutCooldowns",
+                       "When enabled, each shout has its own cooldown: using one shout does not block the others.\n"
+                       "Applies to every shout you use, from a slot or with the game's shout key.\n"
+                       "Powers are unchanged.")
+                    .c_str());
+        }
+        ImGuiMCP::EndDisabled();
+
+        if (hasConflict) {
+            ImGuiMCP::TextColored(
+                ImGuiMCP::ImVec4{1.0f, 0.6f, 0.2f, 1.0f}, "%s %.*s",
+                S::Get("Warn_ShoutCooldownModDetected", "Disabled: this mod already gives shouts separate cooldowns:")
+                    .c_str(),
+                static_cast<int>(conflict.size()), conflict.data());
+        }
     }
 
     void DrawPatchesTab(IntegratedMagic::MagicConfig& cfg, bool& dirty) {
@@ -1483,6 +1518,7 @@ namespace {
         }
 
         DrawSpellCooldownsPatch(cfg, dirty);
+        DrawSeparateShoutCooldownsPatch(cfg, dirty);
     }
 }
 

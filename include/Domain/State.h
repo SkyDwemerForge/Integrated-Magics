@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "Domain/ShoutCooldowns.h"
 #include "Domain/SpellCooldowns.h"
 #include "PCH.h"
 #include "Shared/AttackEnabledResult.h"
@@ -177,6 +178,9 @@ namespace IntegratedMagic {
         StateExitResult OnSpellReleased(Hand hand, std::uint32_t spellID, int slot);
         // The slot's running spell cooldown that ends last (gate and HUD).
         [[nodiscard]] SlotSpellCooldownInfo SlotSpellCooldown(int slot) const;
+        // Separate shout cooldowns (spec 013): the running cooldown of the slot's shout (gate and HUD). Off when the
+        // patch is not effective, the slot is not a shout slot, or it holds a power or nothing.
+        [[nodiscard]] SlotShoutCooldownInfo SlotShoutCooldown(int slot) const;
         void BeginCooldownStream(Hand hand, std::uint32_t spellID, int slot);
         [[nodiscard]] std::optional<std::uint32_t> CooldownStream(Hand hand) const;
         // The watched stream stopped: the release of a concentration spell.

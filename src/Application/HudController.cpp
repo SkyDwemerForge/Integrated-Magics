@@ -5,7 +5,9 @@
 #include <imgui_impl_win32.h>
 
 #include "Application/InputController.h"
+#include "Config/ConfigAdapter.h"
 #include "Config/Slots.h"
+#include "Domain/ShoutCooldowns.h"
 #include "Domain/SlotCooldownTracker.h"
 #include "Domain/SlotCostUtil.h"
 #include "Domain/SpellCooldowns.h"
@@ -152,7 +154,10 @@ namespace Application {
         s_lastPopupOpen = nowPopupOpen;
 
         const float dt = input.GetDeltaTime();
-        IntegratedMagic::SlotCooldownTracker::Get().Update(dt);
+        // Separate shout cooldowns (spec 013, R6): the tracker stops reading the game's timer for shouts while the
+        // plugin writes it.
+        IntegratedMagic::SlotCooldownTracker::Get().Update(
+            dt, !IntegratedMagic::Config::MagicConfigAdapter::Get().ShoutCooldownsActive());
 
         HudView v{};
         v.slotCount = g_slotCount.load();
@@ -167,6 +172,13 @@ namespace Application {
         if (const auto cc = IntegratedMagic::SpellCooldowns::Get().ClearCount(); cc != s_lastClearCount) {
             s_wasOnSpellCooldown.fill(false);
             s_lastClearCount = cc;
+        }
+        // Separate shout cooldowns (spec 013, R6): the same edge and clear guard, for shout slots.
+        static std::array<bool, kMaxViewSlots> s_wasOnShoutCooldown{};
+        static std::uint32_t s_lastShoutClearCount = 0;
+        if (const auto cc = IntegratedMagic::ShoutCooldowns::Get().ClearCount(); cc != s_lastShoutClearCount) {
+            s_wasOnShoutCooldown.fill(false);
+            s_lastShoutClearCount = cc;
         }
 
         for (int i = 0; i < n; ++i) {
@@ -186,6 +198,16 @@ namespace Application {
                 }
                 if (s_wasOnSpellCooldown[i] && !scd.onCooldown) v.slots[i].justFinishedCooldown = true;
                 s_wasOnSpellCooldown[i] = scd.onCooldown;
+            } else {
+                // Off unless the patch is effective; powers never have an entry (spec 013, FR-010).
+                const auto scd = IntegratedMagic::MagicState::Get().SlotShoutCooldown(i);
+                if (scd.onCooldown) {
+                    v.slots[i].onCooldown = true;
+                    v.slots[i].onShoutCooldown = true;
+                    v.slots[i].cooldownProgress = scd.progress;
+                }
+                if (s_wasOnShoutCooldown[i] && !scd.onCooldown) v.slots[i].justFinishedCooldown = true;
+                s_wasOnShoutCooldown[i] = scd.onCooldown;
             }
         }
         IntegratedMagic::HUD::FillHudViewFromConfig(v);

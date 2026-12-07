@@ -165,6 +165,7 @@ void IntegratedMagic::MagicConfig::Load() {
     pressBothAtSamePatch = _getBool(ini, "Patches", "PressBothAtSamePatch", false);
     skipChannelingPatch = _getBool(ini, "Patches", "SkipChannelingPatch", false);
     spellCooldownsPatch = _getBool(ini, "Patches", "SpellCooldownsPatch", false);
+    separateShoutCooldownsPatch = _getBool(ini, "Patches", "SeparateShoutCooldownsPatch", false);
 
     modifierKeyboardPosition = std::clamp(_getInt(ini, "Modifier", "KeyboardPosition", 0), 0, 3);
     modifierGamepadPosition = std::clamp(_getInt(ini, "Modifier", "GamepadPosition", 0), 0, 3);
@@ -222,6 +223,7 @@ void IntegratedMagic::MagicConfig::Save() const {
     ini.SetBoolValue("Patches", "PressBothAtSamePatch", pressBothAtSamePatch);
     ini.SetBoolValue("Patches", "SkipChannelingPatch", skipChannelingPatch);
     ini.SetBoolValue("Patches", "SpellCooldownsPatch", spellCooldownsPatch);
+    ini.SetBoolValue("Patches", "SeparateShoutCooldownsPatch", separateShoutCooldownsPatch);
 
     ini.SetLongValue("Modifier", "KeyboardPosition", modifierKeyboardPosition);
     ini.SetLongValue("Modifier", "GamepadPosition", modifierGamepadPosition);

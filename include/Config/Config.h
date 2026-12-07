@@ -50,6 +50,7 @@ namespace IntegratedMagic {
         bool pressBothAtSamePatch{false};
         bool skipChannelingPatch{false};
         bool spellCooldownsPatch{false};
+        bool separateShoutCooldownsPatch{false};
 
         int modifierKeyboardPosition{0};
         int modifierGamepadPosition{0};
