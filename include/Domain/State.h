@@ -176,7 +176,8 @@ namespace IntegratedMagic {
         [[nodiscard]] std::optional<int> AttributeRelease(Hand hand, const RE::MagicItem* spell) const;
         // A slot spell left the hand: starts its cooldown, then ends the hand when its mode would cast again.
         StateExitResult OnSpellReleased(Hand hand, std::uint32_t spellID, int slot);
-        // The slot's running spell cooldown that ends last (gate and HUD).
+        // The cooldown that ends last among the slot's own cooldown (spec 015) and its spells' cooldowns (spec 012),
+        // for the gate, the HUD and the popup.
         [[nodiscard]] SlotSpellCooldownInfo SlotSpellCooldown(int slot) const;
         // Separate shout cooldowns (spec 013): the running cooldown of the slot's shout (gate and HUD). Off when the
         // patch is not effective, the slot is not a shout slot, or it holds a power or nothing.
@@ -271,6 +272,8 @@ namespace IntegratedMagic {
         // Spell cooldowns (spec 012).
         // Resolves and starts the spell's cooldown; true when a cooldown above 0 now runs for it.
         bool StartSpellCooldown(std::uint32_t spellID, int slot);
+        // Spec 015: a two-spell slot's own cooldown, started at its first release (research R2).
+        void StartSlotCooldown(int slot);
         StateExitResult ApplyCooldownHandRule(Hand hand, std::uint32_t spellID, int slot);
         // A watch still pending when its hand ends: start its cooldown (no hand rule) and clear it.
         void FlushCooldownStream(Hand hand);
@@ -283,6 +286,9 @@ namespace IntegratedMagic {
             return spell ? spell->GetFormID() : 0u;
         }
 
+        // Dual cast with the dual-cast perk: the game casts through one caster, flagged kDualCasting, while the other
+        // hand's caster stays idle. True for that idle hand while its partner carries the cast (spec 014 R2, spec 015).
+        [[nodiscard]] bool PartnerCarriesDualCast(Hand hand) const;
         [[nodiscard]] PumpCastPhaseResult PumpCastPhase(Hand hand, float dt);
         StateExitResult PumpSpellFireFinalize(float dt);
         bool RequestAutoAttackStart(Hand hand, bool clearWaitAfterEquip);

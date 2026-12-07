@@ -343,9 +343,15 @@ namespace IntegratedMagic {
 
         // Spell cooldowns (spec 012, R8): a slot with a spell on cooldown ignores the press. After the "active slot
         // pressed again" branch, so a Press session can still be turned off.
+        // A two-spell slot's own cooldown (spec 015) is reported the same way.
         if (const auto cd = SlotSpellCooldown(slot); cd.onCooldown) {
-            MAGIC_DEBUG_LOG("[Cooldown] slot={} press REFUSED: spell={:#010x} remaining={:.1f}s/{:.1f}s", slot,
-                            cd.spellID, cd.remainingSecs, cd.totalSecs);
+            if (cd.fromSlot) {
+                MAGIC_DEBUG_LOG("[Cooldown] slot={} press REFUSED: slot cooldown remaining={:.1f}s/{:.1f}s", slot,
+                                cd.remainingSecs, cd.totalSecs);
+            } else {
+                MAGIC_DEBUG_LOG("[Cooldown] slot={} press REFUSED: spell={:#010x} remaining={:.1f}s/{:.1f}s", slot,
+                                cd.spellID, cd.remainingSecs, cd.totalSecs);
+            }
             return action;
         }
 

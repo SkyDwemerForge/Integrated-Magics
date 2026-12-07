@@ -2,6 +2,7 @@
 
 #include "Config/ConfigAdapter.h"
 #include "Config/Slots.h"
+#include "Domain/SpellCooldowns.h"
 #include "PCH.h"
 #include "Shared/AssignService.h"
 #include "Shared/Hand.h"
@@ -19,6 +20,13 @@ namespace IntegratedMagic::HUD {
             if (m.leftSpell) Slots::SetSlotSpell(m.slot, Hand::Left, *m.leftSpell, true);
             if (m.rightSpell) Slots::SetSlotSpell(m.slot, Hand::Right, *m.rightSpell, true);
             if (m.shout) Slots::SetSlotShout(m.slot, *m.shout, true);
+#ifdef MAGIC_DEBUG_LOGGING
+            // Spec 015 (FR-004): the slot cooldown is keyed by slot number, so a reassignment keeps it. Read only.
+            if (const auto s = SpellCooldowns::Get().GetSlot(m.slot)) {
+                MAGIC_DEBUG_LOG("[Cooldown] slot={} spells changed -> slot cooldown kept remaining={:.1f}s/{:.1f}s",
+                                m.slot, s->remainingSecs, s->totalSecs);
+            }
+#endif
         }
     }
 

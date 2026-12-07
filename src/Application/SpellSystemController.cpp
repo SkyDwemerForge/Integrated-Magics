@@ -603,9 +603,12 @@ namespace Application {
 
     void SpellSystemController::ClearSpellCooldowns([[maybe_unused]] std::string_view reason) const {
         const int watches = IntegratedMagic::MagicState::Get().DropCooldownStreams();
-        const std::size_t n = IntegratedMagic::SpellCooldowns::Get().Clear();
+        auto& store = IntegratedMagic::SpellCooldowns::Get();
+        [[maybe_unused]] const std::size_t slots = store.SlotCount();
+        const std::size_t n = store.Clear();
         if (n + static_cast<std::size_t>(watches) > 0) {
-            MAGIC_DEBUG_LOG("[Cooldown] cleared ({}): {} cooldown(s), {} stream watch(es) dropped", reason, n, watches);
+            MAGIC_DEBUG_LOG("[Cooldown] cleared ({}): {} cooldown(s), {} slot cooldown(s), {} stream watch(es) dropped",
+                            reason, n - slots, slots, watches);
         }
     }
 
@@ -626,6 +629,10 @@ namespace Application {
             for ([[maybe_unused]] const auto& e : store.Tick(dt)) {
                 MAGIC_DEBUG_LOG("[Cooldown] end: spell={:#010x} after {:.1f}s", e.spellID, e.totalSecs);
             }
+            // Two-spell slot cooldowns (spec 015), on the same clock.
+            for ([[maybe_unused]] const auto& e : store.TickSlots(dt)) {
+                MAGIC_DEBUG_LOG("[Cooldown] slot end: slot={} after {:.1f}s", e.slot, e.totalSecs);
+            }
         }
 
         // The concentration stream watches (R2): a watched stream that stopped is the spell's release.
@@ -637,8 +644,14 @@ namespace Application {
             const auto* caster =
                 IntegratedMagic::GetMagicCaster(player, hand == Left ? RE::MagicSystem::CastingSource::kLeftHand
                                                                      : RE::MagicSystem::CastingSource::kRightHand);
-            const bool streaming = caster && caster->state.get() == RE::MagicCaster::State::kCasting &&
-                                   caster->currentSpell && caster->currentSpell->GetFormID() == *id;
+            // StartCastImpl reports the cast while the caster is still in kUnk04 (pre-start), before kCharging and
+            // kCasting: all three are the stream. Testing kCasting alone ended every stream on the next frame, which
+            // started the cooldown at the cast start (spec 015, in-game run of 2026-12-07).
+            using CasterState = RE::MagicCaster::State;
+            const auto cs = caster ? std::to_underlying(caster->state.get()) : 0;
+            const bool streaming = caster && cs >= std::to_underlying(CasterState::kUnk04) &&
+                                   cs <= std::to_underlying(CasterState::kCasting) && caster->currentSpell &&
+                                   caster->currentSpell->GetFormID() == *id;
             if (streaming) continue;
 
             MAGIC_DEBUG_LOG("[Cooldown] stream end: hand={} spell={:#010x} caster={}", HandTag(hand), *id,
