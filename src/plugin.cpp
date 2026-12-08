@@ -126,8 +126,6 @@ namespace {
                 IntegratedMagic::GetMagicConfig().Load();
                 IntegratedMagic::SpellSettingsDB::Get().Load();
                 IntegratedMagic::SpellCooldownFile::Get().Load();
-                // Wheeler custom icons (spec 016): the folder is listed once, now that the plugins are loaded.
-                IntegratedMagic::TextureManager::IndexWheelerIcons();
                 DetectShoutCooldownConflict();
                 IntegratedMagic::MENU::Register();
                 Application::InputController::Get().OnConfigChanged();
@@ -162,14 +160,6 @@ namespace {
                                             i < slots.shout.size() ? slots.shout[i] : 0u);
 
                         ApplySlotsToConfig(slots);
-
-                        // Prepare the Wheeler icons of the loaded slots behind the loading screen (spec 016, R8).
-                        std::vector<RE::FormID> slotForms;
-                        slotForms.reserve(slots.left.size() + slots.right.size() + slots.shout.size());
-                        slotForms.insert(slotForms.end(), slots.left.begin(), slots.left.end());
-                        slotForms.insert(slotForms.end(), slots.right.begin(), slots.right.end());
-                        slotForms.insert(slotForms.end(), slots.shout.begin(), slots.shout.end());
-                        IntegratedMagic::TextureManager::RequestFormIcons(slotForms);
                     } else {
                         MAGIC_DEBUG_LOG("[SaveLoad] key not found in DB, clearing slots");
 

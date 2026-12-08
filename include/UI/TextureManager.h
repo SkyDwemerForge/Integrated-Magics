@@ -3,14 +3,11 @@
 
 #include <filesystem>
 #include <map>
-#include <span>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "Config/StyleConfig.h"
 #include "PCH.h"
-#include "UI/SvgDecode.h"
 
 namespace IntegratedMagic {
 
@@ -63,36 +60,8 @@ namespace IntegratedMagic {
         static const Image& GetGamepadButtonIcon(int buttonIndex, ButtonIconType type);
         static const Image& GetKeyboardIcon(int scancode);
 
-        // Wheeler custom icons (spec 016). Lists Wheeler's icons_custom folder once, at kDataLoaded, and maps each
-        // file to the runtime FormID of its spell, shout or power. No image is read here.
-        static void IndexWheelerIcons();
-
-        // Queues the Wheeler icon of each form that has one and no unique/ icon (prefetch at kPostLoadGame).
-        static void RequestFormIcons(std::span<const RE::FormID> formIDs);
-
-        // Creates the textures of finished Wheeler decodes, at most kMaxIconUploadsPerFrame per call. Once per frame,
-        // outside ImGui::NewFrame ... Render.
-        static void PumpIconUploads();
-
     private:
-        enum class WheelerIconState : std::uint8_t { Queued, Ready, Failed };
-
-        struct WheelerIcon {
-            WheelerIconState state{WheelerIconState::Queued};
-            Image image;
-        };
-
-        static constexpr int kWheelerIconPx = 256;
-        static constexpr std::size_t kMaxIconUploadsPerFrame = 4;
-
         static bool LoadSVG(const char* path, Image& out, int targetSize = 0);
-        static bool CreateTextureFromPixels(const DecodedSvg& px, Image& out);
-
-        // The icon order (spec 016, FR-004): unique/ stable, unique/ legacy, then Wheeler (queued on first use).
-        // nullptr = the caller's built-in icon. `source`, when given, receives the name of the source for the logs.
-        static const Image* FindFormIcon(const RE::TESForm* form, const char** source = nullptr);
-        static void QueueWheelerIcon(RE::FormID id);
-        static void ApplyCurrentColorGrading(Image& image);
         static void UpdateImageColorGrading(Image& image, std::uint32_t tintColor, std::uint8_t saturation,
                                             std::uint8_t brightness, float tintStrength);
 
@@ -104,20 +73,12 @@ namespace IntegratedMagic {
 
         static inline std::map<std::int32_t, Image> ui_icons_;
 
-        // Runtime FormID -> Wheeler icon file path. Built at kDataLoaded, read-only afterward.
-        static inline std::unordered_map<RE::FormID, std::string> wheeler_index_;
-
-        // One entry per form requested at least once. std::map keeps node addresses stable for the const Image&
-        // returned to the drawers.
-        static inline std::map<RE::FormID, WheelerIcon> wheeler_icons_;
-
         static inline std::map<int, Image> xbox_icons_;
         static inline std::map<int, Image> ps_icons_;
         static inline std::map<int, Image> keyboard_icons_;
 
         static inline std::string icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\icons)";
         static inline std::string spell_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\icons\unique)";
-        static inline std::string wheeler_icon_dir_ = R"(.\Data\SKSE\Plugins\wheeler\resources\icons_custom)";
         static inline std::string ui_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\ui)";
         static inline std::string xbox_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\buttons\xbox)";
         static inline std::string ps_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\buttons\ps)";

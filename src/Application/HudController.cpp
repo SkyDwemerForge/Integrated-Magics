@@ -230,8 +230,6 @@ namespace Application {
     void HudController::RenderFrame(float backbufferW, float backbufferH) {
         IntegratedMagic::HUD::g_backbufferW.store(backbufferW, std::memory_order_relaxed);
         IntegratedMagic::HUD::g_backbufferH.store(backbufferH, std::memory_order_relaxed);
-        // Wheeler icons decoded since the last frame (spec 016): textures change only outside NewFrame ... Render.
-        IntegratedMagic::TextureManager::PumpIconUploads();
         ImGui::NewFrame();
         IntegratedMagic::HUD::DrawHudFrame();
         ImGui::EndFrame();
