@@ -180,6 +180,7 @@ DXGIPresentHook → HudManager::DrawHudFrame()
 - `isPower` — true if the equipped form is a Power (not a shout)
 - `powerAutoSecs` — elapsed time for Automatic-mode power hold
 - `waitingStopEvent` — waiting for `shoutStop` anim event before finishing
+- `started` / `startWaitSecs` — spec 018: the voice started this slot's shout or power (latched), and the unpaused time waited for it. At `kMaxShoutStartSecs` (1.5 s) the slot ends (see [Slot ownership](#slot-ownership-spec-018)). Reset by `Reset()` and by `PrepareSlotEntry`
 - `dirty` — shout slot was modified
 
 ### Activation modes
@@ -267,6 +268,20 @@ A slot whose bound weapon spell summoned its weapon keeps it until the player en
 - **The dismissal**: when the game unequips the slot's summoned weapon (its duration ended), `MagicEquipSink`'s unequip branch (not in slot setup, `IsAssociatedBoundWeaponOfSlot`) queues a task → `SpellSystemController::NotifyBoundWeaponDismissed` → `MagicState::OnBoundWeaponDismissed`, which `FinishAndFinalize`s the hand(s) whose session spell summons it (both in dual cast), and the slot ends with the restore. Ignored when the session is inactive, the hand is finished, the player still holds the weapon, or the hand still holds its spell (a weapon dropped when the slot equipped the spell).
 - **Other exits**: second press (Press), hotkey release (Hold), sheathing (`ShouldForceInterrupt`), and the other forced exits. Attacks with the weapon reach the game: the hand is not plugin-cast after the summon.
 - **Logs** (debug): `[Cooldown] ... bound weapon -> hand rule skipped (weapon stays|after fire)`, `[State] PumpAutomatic: TIMEOUT skipped, bound weapon in hand slot=<n> -> timer restarted`, `[EquipSink] bound weapon <id> of the active slot unequipped -> dismissal check`, `[State] OnBoundWeaponDismissed: weapon=<id> hand=<L|R|both> -> finish + finalize` / `ignored (<not active|still held|no hand>)`.
+
+---
+
+## Slot ownership (spec 018)
+
+A slot whose shout, power or spell the character does not have does nothing, and a shout or power slot whose shout never starts ends by itself. See `specs/018-fix-unowned-slot-stuck/`.
+
+- **The test** (`Shared/KnownForms.h`): `PlayerHasSpell` (spells and powers: `Actor::HasSpell`, or the base's or race's spell list) and `PlayerCanUseShout` (`Actor::HasShout` or those lists, and the first word learned, `GetKnown()`, and unlocked, record flag `kUnlocked`). Each returns an `OwnershipReason`.
+- **Per slot** (`Domain/SlotOwnership.h`): `ComputeSlotOwnership(slot)` → `{assigned, owned, missingID, kind, reason}`. A spell slot is owned only when every assigned spell is (a slot with one of its two spells missing is refused).
+- **The gate** (`OnSlotPressed`, `RefuseUnownedSlot` in `MagicStateSlot.cpp`): in both branches, right after the cooldown gate and before the overwrite of an active slot. A refused press changes nothing (no session, gear, input or cooldown, the active slot untouched). It is checked at every press, so a form learned again works at once.
+- **The HUD**: `SlotView::owned`; `SlotDrawer` uses `castable = owned && (!hasSpells || canCast)`, so an unowned slot, shout slots included, gets the "cannot pay" look.
+- **The start deadline** (`PumpAutomatic`, after the 30 s timeout): while a shout or power session is not finished and not `started`, `IsVoiceStarted(player, form)` (`Domain/CasterUtil.h`) latches the start when the voice caster (`CastingSource::kOther`) is out of `kNone` **and** its `currentSpell` is the slot's power or one of the shout's variation spells. Otherwise `startWaitSecs` grows; at 1.5 s the shout input is released and the slot ends through `ForceExit`, with the restore. `OnShoutStop` also latches `started`. Never use `HighProcessData::currentShout` for this: it stays set after a shout ends.
+- **The forced-exit shout release**: `ForceExit` fills `StateExitResult::shout` when `_shout.held`, and `HandleForceExitResult` dispatches `DispatchShout(0, held)`; `PumpAutomatic`'s `mergeForceExit` carries it to `stopShout`. Before spec 018, no forced exit released a held shout input.
+- **Logs** (debug): `[State] OnSlotPressed: slot=<s> press REFUSED: <spell|shout|power>=<id> not owned (<not known|no first word|word not learned|word not unlocked>)`, `[State] ShoutStart: slot=<s> form=<id> started after <x>s (caster=<state> spell=<id>)`, `... voice busy with spell=<id> -> not this slot's start` (first frame only), `... did not start in <x>s -> ForceExit`, `[State] ForceExit: shout input released held=<x>s`.
 
 ---
 
@@ -416,7 +431,10 @@ An opt-in patch (`separateShoutCooldownsPatch`, off by default): each player sho
 
 **`include/Config/Ports/`** — sub-configs: `InputBindings`, `SlotAssignments`, `SpellSettings`, `HudSettings`, `PatchSettings`.
 
-**`include/Persistence/SaveSpellDB.h`** — per-save slot assignments, keyed by save filename. Loaded on save load, written on assignment change.
+**`include/Persistence/SaveSpellDB.h`** — per-save slot assignments (`SaveSpells.json`), keyed by save filename (lowercased, without `.ess`). The current slots live in memory (`MagicConfigAdapter::m_currentSlots`); `src/plugin.cpp` moves them:
+- `kPreLoadGame` records the save's key; `kPostLoadGame` applies that save's entry, or clears the slots when it has none.
+- `kSaveGame` stores the current slots under the new save's key; `kDeleteGame` erases the entry.
+- `kNewGame` clears the slots (`ClearSlots`) and the current key, so a new character never inherits the slots of the save played before. Log: `[SaveLoad] kNewGame: slots cleared, save key reset`.
 
 **`include/Persistence/SpellSettingsDB.h`** — global activation mode settings per spell `FormID`. Persists across saves.
 
@@ -436,7 +454,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 
 **`HudManager`** — coordinator. Reads `MagicState` + slot config, builds `HudView`, delegates to drawers.
 
-**`HudView`** — view model: array of `SlotView` (64 slots), each with `rightSpell`, `leftSpell`, `shoutFormID`, `cooldownProgress`, `kbCodes[3]`, `gpCodes[3]`, `canCast`, `onCooldown`.
+**`HudView`** — view model: array of `SlotView` (64 slots), each with `rightSpell`, `leftSpell`, `shoutFormID`, `cooldownProgress`, `kbCodes[3]`, `gpCodes[3]`, `canCast`, `owned` (spec 018), `onCooldown`.
 
 **`SlotDrawer`** — renders slot circles, spell icons (from `TextureManager`), glow on active slot, cooldown arc, hotkey label.
 
@@ -528,6 +546,7 @@ The order is in one place, `FindFormIcon`, which `GetSpellIcon` and `GetIconForF
 | Global spell settings (mode, auto-attack) | `include/Persistence/SpellSettingsDB.h` |
 | Slot fails with weapons drawn and a weapon or shield in a hand (draw restarts, `cast did not start`) | `src/Domain/MagicStatePump.cpp` (`PumpCastPhase` equip-animation pause, `PumpAutomatic` retry bound), `include/Shared/HandDiagnostics.h`. Check the `Activation hands:` / `Press hands:` lines first (`eq=1/0` = the game's equip animation is playing). See `specs/007-fix-drawn-weapon-cast/` |
 | A bound weapon slot ends right after the summon, after 30 s, or stays after the weapon is gone | `src/Domain/MagicStatePump.cpp` (`ApplyCooldownHandRule`, `OnSpellFired` `pressActive` branch, `PumpAutomatic` timeout, `IsBoundWeaponHeld`, `OnBoundWeaponDismissed`), `src/Adapters/Inbound/EquipEventAdapter.cpp` (unequip branch), `src/Shared/SpellTypeDetector.cpp` (`SummonsWeapon`). Check the `bound weapon` lines first (`specs/017-fix-bound-weapon-cooldown-exit/`) |
+| A slot does nothing when pressed, a slot looks unavailable on the HUD, or a shout or power slot ends after 1.5 s | `src/Shared/KnownForms.cpp`, `src/Domain/SlotOwnership.cpp`, `src/Domain/MagicStateSlot.cpp` (`RefuseUnownedSlot`), `src/Domain/MagicStatePump.cpp` (`PumpAutomatic` start deadline), `src/Domain/CasterUtil.cpp` (`IsVoiceStarted`), `src/Domain/MagicStateLifecycle.cpp` (`ForceExit` shout release). Check the `press REFUSED` and `ShoutStart:` lines first (`specs/018-fix-unowned-slot-stuck/`) |
 | A spell goes on cooldown wrongly, never does, or a slot stays blocked (spell cooldowns) | `src/Domain/SpellCooldowns.cpp`, `src/Domain/MagicStatePump.cpp` (`OnSpellReleased`, `ApplyCooldownHandRule`, the stream API, `OnSpellFired` `pressActive` branch), `src/Domain/MagicStateSlot.cpp` (gate, `FinishHand` flush), `src/Application/SpellSystemController.cpp` (`NoteSpellRelease`, `UpdateSpellCooldowns`, `ClearSpellCooldowns`), `src/Config/ConfigAdapter.cpp` (`ResolveCooldown`), `src/Persistence/SpellCooldownFile.cpp`. A two-spell slot blocked too long or too short: `StartSlotCooldown` / `SlotSpellCooldown` in `MagicStatePump.cpp` and the slot map in `SpellCooldowns.cpp`. Check the `[Cooldown]` lines first (`specs/012-spell-cooldowns/`, `specs/015-two-spell-slot-cooldown/`) |
 | A shout is blocked wrongly, or one shout blocks another (separate shout cooldowns) | `src/Application/SpellSystemController.cpp` (`UpdateShoutCooldowns`, `WriteVoiceTimer`, `ClearShoutCooldowns`), `src/Adapters/Outbound/VoiceTimer.cpp`, `src/Domain/ShoutCooldowns.cpp`, `src/Domain/MagicStateSlot.cpp` (shout gate, old early exit), `src/Domain/MagicStatePump.cpp` (`SlotShoutCooldown`), `src/Domain/SlotCooldownTracker.cpp` (bypass, `NoteVoiceRise`), `src/Application/HudController.cpp`, `src/UI/Popupdrawer.cpp`, `src/plugin.cpp` (conflict list, clears). Check the `[Cooldown] shout` / `voice timer` lines first (`specs/013-separate-shout-cooldowns/`) |
 | The debug build fails to load (`fatal error occurred while loading plugin`), or another start-up fault | `src/plugin.cpp` (`LoadPlugin`, the load fault report), `src/Hooks.cpp`. Check the last `[Startup]` / `[Hooks] installing` line and the `[Startup] load fault:` lines first. A `game module base=0x0` means a static object reached the game at DLL load. See `specs/010-fix-debug-build-define/` (research R7) |
