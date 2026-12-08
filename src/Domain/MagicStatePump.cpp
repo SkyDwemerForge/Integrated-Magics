@@ -916,6 +916,35 @@ namespace IntegratedMagic {
 
         using enum Hand;
 
+        // Spec 019: a two-spell slot activated sheathed waits for the left-hand draw before its right spell is equipped
+        // and both hands are pressed. No hand is pressed meanwhile, so the cast phases are not pumped. Bounded by
+        // kMaxDeferredRightEquipSecs: the spell is then equipped anyway and the retry bound takes over.
+        if (_session.active && _session.deferredRightSpell) {
+            if (_left.finished && _right.finished) {
+                MAGIC_DEBUG_LOG("[State] DeferredRight: both hands finished -> right spell {:#010x} dropped",
+                                _session.deferredRightSpell->GetFormID());
+                _session.ClearDeferredRight();
+            } else {
+                auto* player = GetPlayer();
+                _session.deferredRightWaitSecs += dt > 0.f ? dt : 0.f;
+                const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kDrawn;
+                const bool drawn = (ws == RE::WEAPON_STATE::kDrawn);
+                if (drawn || _session.deferredRightWaitSecs >= kMaxDeferredRightEquipSecs) {
+                    MAGIC_DEBUG_LOG("[State] DeferredRight: spell={:#010x} equip after {:.2f}s ({}, ws={})",
+                                    _session.deferredRightSpell->GetFormID(), _session.deferredRightWaitSecs,
+                                    drawn ? "drawn" : "timeout", static_cast<int>(std::to_underlying(ws)));
+                    result.equipDeferredRight = _session.deferredRightSpell;
+                    _session.ClearDeferredRight();
+                    return result;
+                }
+                if (ShouldForceInterrupt()) {
+                    MAGIC_DEBUG_LOG("[State] DeferredRight: ShouldForceInterrupt -> ForceExit");
+                    mergeForceExit(ForceExit());
+                }
+                return result;
+            }
+        }
+
         // Retry bound (spec 005, Q2, R7): a plugin-cast hand with no stable cast after kMaxCastStartSecs ends the
         // session through the same exit as the safety timeout. ForceExit ends both hands in dual cast. A hand left idle
         // because its partner carries the dual cast (dual-cast perk, spec 014) is not a failed start: a concentration
