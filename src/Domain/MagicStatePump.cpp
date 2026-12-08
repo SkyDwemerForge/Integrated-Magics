@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <format>
 #include <utility>
 
@@ -688,8 +689,14 @@ namespace IntegratedMagic {
             // Spell cooldowns (spec 012, R4): the hand rule waited for this fire so the skipped charge's cost was taken
             // into magickaToDrain above. With a cooldown running for the hand's spell, end the hand now.
             const auto* sessionSpell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
-            if (Config::MagicConfigAdapter::Get().SpellCooldownsEnabled() && sessionSpell &&
-                SpellCooldowns::Get().Get(sessionSpell->GetFormID())) {
+            const bool cooldownRunning = Config::MagicConfigAdapter::Get().SpellCooldownsEnabled() && sessionSpell &&
+                                         SpellCooldowns::Get().Get(sessionSpell->GetFormID());
+            // Spec 017: a bound weapon keeps its hand; its summoned weapon stays while the cooldown runs.
+            if (cooldownRunning && DetectSpellType(sessionSpell) == SpellType::Bound) {
+                MAGIC_DEBUG_LOG(
+                    "[Cooldown] hand={} mode=Press spell={:#010x} bound weapon -> hand rule skipped (after fire)",
+                    IsLeft(hand) ? "L" : "R", sessionSpell->GetFormID());
+            } else if (cooldownRunning) {
                 const bool dual = _session.isDualCasting;
                 if (dual) {
                     using enum IntegratedMagic::Hand;
@@ -1042,9 +1049,18 @@ namespace IntegratedMagic {
 
         _session.activeTimeoutSecs += dt > 0.f ? dt : 0.f;
         if (_session.activeTimeoutSecs > kMaxActiveTimeoutSecs) {
-            MAGIC_DEBUG_LOG("[State] PumpAutomatic: TIMEOUT -> ForceExit");
-            mergeForceExit(ForceExit());
-            return result;
+            // Spec 017 (clarification option A, R9): a slot holding its summoned bound weapon is not hung; the timer
+            // restarts instead. Once the weapon is gone, the timeout is again the fallback exit.
+            if (IsBoundWeaponHeld()) {
+                MAGIC_DEBUG_LOG(
+                    "[State] PumpAutomatic: TIMEOUT skipped, bound weapon in hand slot={} -> timer restarted",
+                    _session.activeSlot);
+                _session.activeTimeoutSecs = 0.f;
+            } else {
+                MAGIC_DEBUG_LOG("[State] PumpAutomatic: TIMEOUT -> ForceExit");
+                mergeForceExit(ForceExit());
+                return result;
+            }
         }
 
         if (_shout.modeShoutID != 0 && _shout.isPower && _shout.held && !_shout.finished) {
@@ -1305,6 +1321,15 @@ namespace IntegratedMagic {
         if (hm.mode == ActivationMode::Automatic || (hm.mode == ActivationMode::Hold && hm.wantAutoAttack))
             return result;
 
+        // Spec 017: a bound weapon spell is released at the summon. Ending the hand would restore the previous gear and
+        // dismiss the weapon, so the hand stays and the cooldown runs while the weapon is in hand.
+        if (DetectSpellType(sessionSpell) == SpellType::Bound) {
+            MAGIC_DEBUG_LOG(
+                "[Cooldown] hand={} mode={} spell={:#010x} bound weapon -> hand rule skipped (weapon stays)",
+                IsLeft(hand) ? "L" : "R", hm.mode == ActivationMode::Press ? "Press" : "Hold", spellID);
+            return result;
+        }
+
         // Skip Channeling: finishing now would zero the cost the skipped charge still owes before OnSpellFired drains
         // it. OnSpellFired applies the rule after the drain (R4).
         const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
@@ -1329,6 +1354,75 @@ namespace IntegratedMagic {
         MAGIC_DEBUG_LOG("[Cooldown] hand={} mode={} released with cooldown -> finish + finalize{}",
                         IsLeft(hand) ? "L" : "R", hm.mode == ActivationMode::Press ? "Press" : "Hold",
                         dual ? " (dual)" : "");
+        return result;
+    }
+
+    bool MagicState::IsBoundWeaponHeld() const {
+        if (!_session.active) return false;
+        const auto* player = GetPlayer();
+        if (!player) return false;
+        const std::array<const RE::TESForm*, 2> held = {player->GetEquippedObject(true),
+                                                        player->GetEquippedObject(false)};
+        for (const Hand hand : {Hand::Left, Hand::Right}) {
+            const auto* spell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+            if (!spell || ModeFor(hand).finished || DetectSpellType(spell) != SpellType::Bound) continue;
+            for (const auto* obj : held) {
+                if (obj && obj->Is(RE::FormType::Weapon) && SummonsWeapon(spell, obj->GetFormID())) return true;
+            }
+        }
+        return false;
+    }
+
+    StateExitResult MagicState::OnBoundWeaponDismissed(RE::FormID weapon) {
+        StateExitResult result{};
+        if (!_session.active) {
+            MAGIC_DEBUG_LOG("[State] OnBoundWeaponDismissed: weapon={:#010x} ignored (not active)", weapon);
+            return result;
+        }
+        auto* player = GetPlayer();
+        if (!player) return result;
+
+        auto formIDOf = [](const RE::TESForm* f) { return f ? f->GetFormID() : RE::FormID{0}; };
+        const bool heldNow =
+            formIDOf(player->GetEquippedObject(true)) == weapon || formIDOf(player->GetEquippedObject(false)) == weapon;
+
+        // The hands whose session spell summoned this weapon. Skipped while the weapon is still held, or while the hand
+        // still holds its spell: that is a weapon dropped when the slot equipped the spell, not a dismissal (R10).
+        [[maybe_unused]] bool matched = false;
+        std::array<bool, 2> finish{false, false};  // Left, Right
+        for (const Hand hand : {Hand::Left, Hand::Right}) {
+            const auto* spell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+            if (!spell || ModeFor(hand).finished || !SummonsWeapon(spell, weapon)) continue;
+            matched = true;
+            if (heldNow || player->GetEquippedObject(IsLeft(hand)) == spell) continue;
+            finish[IsLeft(hand) ? 0 : 1] = true;
+        }
+        if (!finish[0] && !finish[1]) {
+            MAGIC_DEBUG_LOG("[State] OnBoundWeaponDismissed: weapon={:#010x} ignored ({})", weapon,
+                            matched ? "still held" : "no hand");
+            return result;
+        }
+
+        [[maybe_unused]] const bool wasFinishedL = _left.finished;
+        [[maybe_unused]] const bool wasFinishedR = _right.finished;
+        CastInterruptResult cr{};
+        if (finish[0]) FinishAndFinalize(Hand::Left, cr);
+        if (finish[1]) FinishAndFinalize(Hand::Right, cr);
+        if (_session.isDualCasting) {
+            // Both hands end together in dual cast, as the cooldown hand rule does.
+            if (!_left.finished) FinishAndFinalize(Hand::Left, cr);
+            if (!_right.finished) FinishAndFinalize(Hand::Right, cr);
+            _session.isDualCasting = false;
+        }
+        if (cr.finishedLeft != -1.f) result.leftAttack = StopDispatchIntent{cr.finishedLeft};
+        if (cr.finishedRight != -1.f) result.rightAttack = StopDispatchIntent{cr.finishedRight};
+
+#ifdef MAGIC_DEBUG_LOGGING
+        const bool endedL = !wasFinishedL && _left.finished;
+        const bool endedR = !wasFinishedR && _right.finished;
+        MAGIC_DEBUG_LOG("[State] OnBoundWeaponDismissed: weapon={:#010x} hand={} -> finish + finalize", weapon,
+                        endedL && endedR ? "both" : (endedL ? "L" : "R"));
+#endif
         return result;
     }
 

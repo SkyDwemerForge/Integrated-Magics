@@ -370,6 +370,9 @@ namespace Application {
         auto& state = IntegratedMagic::MagicState::Get();
         HandleForceExitResult(state.ForceExitNoRestore());
     }
+    void SpellSystemController::NotifyBoundWeaponDismissed(RE::FormID weapon) const {
+        HandleExitAllResult(IntegratedMagic::MagicState::Get().OnBoundWeaponDismissed(weapon));
+    }
     bool SpellSystemController::IsSpellSystemActive() const { return IntegratedMagic::MagicState::Get().IsActive(); }
     int SpellSystemController::ActiveSlot() const { return IntegratedMagic::MagicState::Get().ActiveSlot(); }
     bool SpellSystemController::IsInSlotSetup() const { return IntegratedMagic::MagicState::Get().IsInSlotSetup(); }

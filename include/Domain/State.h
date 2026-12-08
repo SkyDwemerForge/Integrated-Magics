@@ -186,6 +186,9 @@ namespace IntegratedMagic {
         [[nodiscard]] std::optional<std::uint32_t> CooldownStream(Hand hand) const;
         // The watched stream stopped: the release of a concentration spell.
         StateExitResult OnCooldownStreamEnded(Hand hand);
+        // Spec 017 (R10): the game unequipped a weapon summoned by a bound weapon spell of the active slot; ends the
+        // hand(s) that cast it, unless it is still held or the hand still holds its spell.
+        StateExitResult OnBoundWeaponDismissed(RE::FormID weapon);
         // Load, new game, patch off: drops both watches with no cooldown; returns how many there were.
         int DropCooldownStreams();
 
@@ -275,6 +278,8 @@ namespace IntegratedMagic {
         // Spec 015: a two-spell slot's own cooldown, started at its first release (research R2).
         void StartSlotCooldown(int slot);
         StateExitResult ApplyCooldownHandRule(Hand hand, std::uint32_t spellID, int slot);
+        // Spec 017 (R9, R11): a hand of the session holds the weapon its bound weapon spell summoned.
+        [[nodiscard]] bool IsBoundWeaponHeld() const;
         // A watch still pending when its hand ends: start its cooldown (no hand rule) and clear it.
         void FlushCooldownStream(Hand hand);
         // Every value reset of a HandMode goes through here, so a pending stream watch is never lost (R2).

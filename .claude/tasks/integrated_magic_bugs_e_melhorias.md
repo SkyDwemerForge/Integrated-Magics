@@ -138,7 +138,7 @@ dentro desse menu.
 
 ## 4. Melhorias visuais
 
-### UI-01 --- Aumentar o tamanho da fonte dos títulos das magias
+### UI-01 --- Aumentar o tamanho da fonte dos títulos das magias (DONE)
 
 **Descrição:** Aumentar o tamanho da fonte utilizada para exibir os
 nomes das magias, melhorando a legibilidade.

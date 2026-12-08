@@ -60,6 +60,19 @@ namespace IntegratedMagic::EquipSink {
                             ctrl.NotifyUnexpectedUnequip(base);
                         }
                     }
+                    // Spec 017 (R10): the active slot's summoned bound weapon left the hand (its duration ended). The
+                    // domain decides on the main thread whether that ends the hand that cast it.
+                    if (form->As<RE::TESObjectWEAP>() && ctrl.ActiveSlot() >= 0 && !ctrl.IsInSlotSetup() &&
+                        IsAssociatedBoundWeaponOfSlot(formID, ctrl.GetActiveSlotContents())) {
+                        MAGIC_DEBUG_LOG(
+                            "[EquipSink] bound weapon {:#010x} of the active slot unequipped -> dismissal check",
+                            formID);
+                        if (auto* task = SKSE::GetTaskInterface()) {
+                            task->AddTask([formID]() {
+                                Application::SpellSystemController::Get().NotifyBoundWeaponDismissed(formID);
+                            });
+                        }
+                    }
                     return kContinue;
                 }
 
