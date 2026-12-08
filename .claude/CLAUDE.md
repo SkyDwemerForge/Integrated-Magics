@@ -135,7 +135,7 @@ DXGIPresentHook → HudManager::DrawHudFrame()
 - `active`, `activeSlot` — is a slot currently active and which one
 - `wasHandsDown` — was the player's weapon state `kSheathed` when the slot was pressed
 - `isDualCasting` — both hands have the same spell (dual cast mode)
-- `activeTimeoutSecs` — safety timeout counter to force-exit hung sessions
+- `activeTimeoutSecs` — safety timeout counter to force-exit hung sessions (30 s). While a hand holds the weapon its bound weapon spell summoned (`IsBoundWeaponHeld`), the counter restarts instead (spec 017)
 - `activeLeftID`, `activeRightID`, `activeShoutID` — FormIDs of the active slot's spells/shout
 - `modeSpellLeft`, `modeSpellRight` — pointers to the equipped spells (used to match caster events)
 
@@ -240,6 +240,7 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
 
   | Mode | Action |
   |---|---|
+  | A bound weapon spell, any mode (spec 017) | none: the weapon stays summoned and the cooldown runs while it does; the slot ends by its mode, the dismissal, or a forced exit (see [Bound weapons](#bound-weapons-spec-017)). `OnSpellFired`'s `pressActive` branch skips it too |
   | Hold without auto-attack, Press | `FinishAndFinalize(hand)`; both hands in dual cast |
   | Automatic, Hold with auto-attack | none: they already end after this cast |
   | A skipped charge still owed (`chargeSkipped && skipMagickaOwed > 0`, either dual hand) | none at the release: `OnSpellFired`'s `pressActive` branch applies it after the drain |
@@ -253,7 +254,19 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
 - **The clock** (`UpdateSpellCooldowns`, first in `SpellSystemController::OnFrame`): ticks only while `!UI::GameIsPaused()`.
 - **The clears** (`ClearSpellCooldowns`: drop the watches, then `SpellCooldowns::Clear()`): `kPostLoadGame`, `kNewGame`, `NotifyLoadGame` (`TESLoadGameEvent`, which drops the watches before its `ForceExit`), and the first frame the patch is seen off.
 - **The look**: `HudController` fills `onCooldown` / `cooldownProgress` of spell slots from `SlotSpellCooldown` (the spell that ends last), and `justFinishedCooldown` on the on → off edge; a change of `SpellCooldowns::ClearCount()` resets that edge, so a clear never pulses. The popup passes the cooldown to `DrawSlotVisual` only while the patch is on.
-- **Logs** (`[Cooldown]`, debug): `release`, `stream start|end|flushed`, `release ignored`, `start`, `none`, `already running`, `hand=<L|R> mode=<Hold|Press> released with cooldown -> finish + finalize[ (dual)][ (after fire)]`, `charge skipped -> hand rule after the fire`, `end`, `slot=<s> press REFUSED: spell=...|slot cooldown ...`, `cleared (<reason>): <n> cooldown(s), <m> slot cooldown(s), <w> stream watch(es) dropped`; spec 015: `slot start: slot=<s> L=<id> (<a>s) R=<id> (<b>s) -> <t>s`, `slot already running`, `slot=<s> spells changed -> slot cooldown kept`, `slot end`. Always on: the file summary `[Cooldown] file: <k> spell cooldown(s) loaded, <s> line(s) skipped (<path>)` and one warning per bad line.
+- **Logs** (`[Cooldown]`, debug): `release`, `stream start|end|flushed`, `release ignored`, `start`, `none`, `already running`, `hand=<L|R> mode=<Hold|Press> released with cooldown -> finish + finalize[ (dual)][ (after fire)]`, `charge skipped -> hand rule after the fire`, `hand=<L|R> mode=<Press|Hold> spell=<id> bound weapon -> hand rule skipped (weapon stays|after fire)` (spec 017), `end`, `slot=<s> press REFUSED: spell=...|slot cooldown ...`, `cleared (<reason>): <n> cooldown(s), <m> slot cooldown(s), <w> stream watch(es) dropped`; spec 015: `slot start: slot=<s> L=<id> (<a>s) R=<id> (<b>s) -> <t>s`, `slot already running`, `slot=<s> spells changed -> slot cooldown kept`, `slot end`. Always on: the file summary `[Cooldown] file: <k> spell cooldown(s) loaded, <s> line(s) skipped (<path>)` and one warning per bad line.
+
+---
+
+## Bound weapons (spec 017)
+
+A slot whose bound weapon spell summoned its weapon keeps it until the player ends the slot. See `specs/017-fix-bound-weapon-cooldown-exit/`.
+
+- **The hand rule**: skipped for bound weapon spells (`DetectSpellType == SpellType::Bound`), at the release and after the fire, so spell cooldowns no longer end the slot at the summon. The cooldown still starts at the summon.
+- **The safety timeout**: `PumpAutomatic` restarts `activeTimeoutSecs` instead of `ForceExit` while `IsBoundWeaponHeld()`: a hand of the session, not finished, with a bound weapon session spell, and the player holding (either hand) the weapon that spell summons (`SummonsWeapon`, `Shared/SpellTypeDetector.h`). Once the weapon is gone the timeout is again the fallback exit.
+- **The dismissal**: when the game unequips the slot's summoned weapon (its duration ended), `MagicEquipSink`'s unequip branch (not in slot setup, `IsAssociatedBoundWeaponOfSlot`) queues a task → `SpellSystemController::NotifyBoundWeaponDismissed` → `MagicState::OnBoundWeaponDismissed`, which `FinishAndFinalize`s the hand(s) whose session spell summons it (both in dual cast), and the slot ends with the restore. Ignored when the session is inactive, the hand is finished, the player still holds the weapon, or the hand still holds its spell (a weapon dropped when the slot equipped the spell).
+- **Other exits**: second press (Press), hotkey release (Hold), sheathing (`ShouldForceInterrupt`), and the other forced exits. Attacks with the weapon reach the game: the hand is not plugin-cast after the summon.
+- **Logs** (debug): `[Cooldown] ... bound weapon -> hand rule skipped (weapon stays|after fire)`, `[State] PumpAutomatic: TIMEOUT skipped, bound weapon in hand slot=<n> -> timer restarted`, `[EquipSink] bound weapon <id> of the active slot unequipped -> dismissal check`, `[State] OnBoundWeaponDismissed: weapon=<id> hand=<L|R|both> -> finish + finalize` / `ignored (<not active|still held|no hand>)`.
 
 ---
 
@@ -514,6 +527,7 @@ The order is in one place, `FindFormIcon`, which `GetSpellIcon` and `GetIconForF
 | Save/load slot assignments | `include/Persistence/SaveSpellDB.h`, `src/Persistence/SaveSpellDB.cpp` |
 | Global spell settings (mode, auto-attack) | `include/Persistence/SpellSettingsDB.h` |
 | Slot fails with weapons drawn and a weapon or shield in a hand (draw restarts, `cast did not start`) | `src/Domain/MagicStatePump.cpp` (`PumpCastPhase` equip-animation pause, `PumpAutomatic` retry bound), `include/Shared/HandDiagnostics.h`. Check the `Activation hands:` / `Press hands:` lines first (`eq=1/0` = the game's equip animation is playing). See `specs/007-fix-drawn-weapon-cast/` |
+| A bound weapon slot ends right after the summon, after 30 s, or stays after the weapon is gone | `src/Domain/MagicStatePump.cpp` (`ApplyCooldownHandRule`, `OnSpellFired` `pressActive` branch, `PumpAutomatic` timeout, `IsBoundWeaponHeld`, `OnBoundWeaponDismissed`), `src/Adapters/Inbound/EquipEventAdapter.cpp` (unequip branch), `src/Shared/SpellTypeDetector.cpp` (`SummonsWeapon`). Check the `bound weapon` lines first (`specs/017-fix-bound-weapon-cooldown-exit/`) |
 | A spell goes on cooldown wrongly, never does, or a slot stays blocked (spell cooldowns) | `src/Domain/SpellCooldowns.cpp`, `src/Domain/MagicStatePump.cpp` (`OnSpellReleased`, `ApplyCooldownHandRule`, the stream API, `OnSpellFired` `pressActive` branch), `src/Domain/MagicStateSlot.cpp` (gate, `FinishHand` flush), `src/Application/SpellSystemController.cpp` (`NoteSpellRelease`, `UpdateSpellCooldowns`, `ClearSpellCooldowns`), `src/Config/ConfigAdapter.cpp` (`ResolveCooldown`), `src/Persistence/SpellCooldownFile.cpp`. A two-spell slot blocked too long or too short: `StartSlotCooldown` / `SlotSpellCooldown` in `MagicStatePump.cpp` and the slot map in `SpellCooldowns.cpp`. Check the `[Cooldown]` lines first (`specs/012-spell-cooldowns/`, `specs/015-two-spell-slot-cooldown/`) |
 | A shout is blocked wrongly, or one shout blocks another (separate shout cooldowns) | `src/Application/SpellSystemController.cpp` (`UpdateShoutCooldowns`, `WriteVoiceTimer`, `ClearShoutCooldowns`), `src/Adapters/Outbound/VoiceTimer.cpp`, `src/Domain/ShoutCooldowns.cpp`, `src/Domain/MagicStateSlot.cpp` (shout gate, old early exit), `src/Domain/MagicStatePump.cpp` (`SlotShoutCooldown`), `src/Domain/SlotCooldownTracker.cpp` (bypass, `NoteVoiceRise`), `src/Application/HudController.cpp`, `src/UI/Popupdrawer.cpp`, `src/plugin.cpp` (conflict list, clears). Check the `[Cooldown] shout` / `voice timer` lines first (`specs/013-separate-shout-cooldowns/`) |
 | The debug build fails to load (`fatal error occurred while loading plugin`), or another start-up fault | `src/plugin.cpp` (`LoadPlugin`, the load fault report), `src/Hooks.cpp`. Check the last `[Startup]` / `[Hooks] installing` line and the `[Startup] load fault:` lines first. A `game module base=0x0` means a static object reached the game at DLL load. See `specs/010-fix-debug-build-define/` (research R7) |
