@@ -431,20 +431,6 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 
 **`SlotCooldownTracker`** (`include/Domain/SlotCooldownTracker.h`) — tracks per-slot cooldown progress for the HUD ring display. Shout slots all follow the game's single voice timer (it blocks every shout), with the length of the shout that set it (`VoiceCooldown`); power slots keep their own. While separate shout cooldowns are effective it does not track shout slots (spec 013); `SlotView::onShoutCooldown` then marks a shout slot whose shout is on cooldown, which the popup shows.
 
-**Icon sources** (`src/UI/TextureManager.cpp`; see `specs/016-wheeler-icon-compat/`). A slot's spell, shout or power icon comes from the first of these sources:
-
-1. `IntegratedMagics/resources/icons/unique/`: stable names (`<plugin>/<8-hex local ID>.svg`, `<plugin>__<8-hex>.svg`) or the legacy runtime ID.
-2. Wheeler's custom icons, `SKSE/Plugins/wheeler/resources/icons_custom/FID_<plugin>_0X<local ID>.svg`. `FID_`, `_0x` and `.svg` match in any case, and the name splits at the last `_0x` (`ParseWheelerIconName`, `include/UI/WheelerIconName.h`, no game types). Wheeler need not be installed.
-3. The built-in type icon (`ClassifySpell`).
-
-The order is in one place, `FindFormIcon`, which `GetSpellIcon` and `GetIconForForm` call, so the HUD and the popup, hand and voice slots, all follow it.
-
-- **The index**: `IndexWheelerIcons`, from `plugin.cpp` at `kDataLoaded`, lists the folder once (not recursive), sorted by lower-cased name. It resolves each file through the loaded plugins (name in any case) and `TESDataHandler::LookupForm`, Wheeler's own semantics, so ESL works. It keeps spells and shouts only, first file per form, as `FormID → path` (`wheeler_index_`). No image is read there.
-- **The decode**: the first `FindFormIcon` of an indexed form queues it (`wheeler_icons_`, `Queued → Ready | Failed`). The `IconDecodeWorker` thread (detached, its state in a never-freed heap object) reads the file and rasterizes it at 256 px (`DecodeSvgFile`, `include/UI/SvgDecode.h`, the CPU half of `LoadSVG`). It touches no `RE::`, D3D or `MagicState`.
-- **The upload**: `PumpIconUploads`, from `HudController::RenderFrame` before `ImGui::NewFrame`, creates at most 4 textures per frame and grades them with the current icon colors. `UpdateIconColorGrading` re-grades the ready ones. Until then, and after a failure (never retried), the slot shows its built-in icon.
-- **Prefetch**: `RequestFormIcons(slot IDs)` at `kPostLoadGame`, after `ApplySlotsToConfig`.
-- **Logs** (`[TextureManager]`, debug): `Wheeler icons: folder not found` / `<n> indexed, <m> ignored in <ms> ms`, `Wheeler icon ignored: <file> (not svg|bad name|plugin not loaded: <p>|form not found|not a spell, shout or power|duplicate of <file>)`, `Wheeler icon queued`, `Wheeler icon ready: frame=<n> ...`, `icon source: form=<id> -> unique|unique (legacy)|wheeler|built-in` (on change only). Always on: `Wheeler icon failed to load: <path>`.
-
 **Spell name size** (`src/UI/FontLoader.cpp`, `include/UI/HudTextUtil.h`; see `specs/011-spell-name-font-size/`).
 - **The setting**: `StyleConfig::spellNameScale`, `styles.ini` `[HUD]` `SpellNameScale`, 0.5–2.0 in steps of 0.05. Load and the menu ("Size (%)" under "Padding") both go through `NormalizeSpellNameScale`. 1.0 is today's look.
 - **The name font**: ImGui 1.89.1 rasterizes a font at one size, so scaling text blurs it. The atlas holds the base font (`[Font]` `Size`, always added first, so it stays the default for every other text) and, only when the scale is not 1.0 and names are on, a name font at base × scale with the same character sets.
@@ -509,7 +495,6 @@ The order is in one place, `FindFormIcon`, which `GetSpellIcon` and `GetIconForF
 | Spell name size, blurry or cut-off spell names | `src/UI/FontLoader.cpp` (`RebuildIfNeeded`, `BuildAtlas`), `include/UI/HudTextUtil.h` (`DrawSpellLabel`), `src/UI/Slotdrawer.cpp` (HUD anchor, no name reserve), `src/UI/Popupdrawer.cpp` (popup name reserve), `src/UI/MENU.cpp` ("Size (%)"). Check the `FontLoader: atlas built` lines first (`specs/011-spell-name-font-size/`) |
 | Assignment popup | `include/UI/PopupDrawer.h`, `src/UI/PopupDrawer.cpp`, `IntegratedMagic::MagicAssign` |
 | Cooldown display | `include/Domain/SlotCooldownTracker.h` |
-| A slot shows the wrong icon, or a Wheeler icon is missing | `src/UI/TextureManager.cpp` (`IndexWheelerIcons`, `FindFormIcon`, `PumpIconUploads`), `src/UI/WheelerIconName.cpp`, `src/UI/IconDecodeWorker.cpp`. Check the `Wheeler icon ignored:` and `icon source:` lines first (`specs/016-wheeler-icon-compat/`) |
 | Adding a new config option | `include/Config/Config.h` + relevant `Ports/` file + `src/Config/ConfigAdapter.cpp` |
 | Save/load slot assignments | `include/Persistence/SaveSpellDB.h`, `src/Persistence/SaveSpellDB.cpp` |
 | Global spell settings (mode, auto-attack) | `include/Persistence/SpellSettingsDB.h` |
@@ -561,5 +546,4 @@ Key prefixes in logs:
 - With Skip Channeling, the spell cooldown hand rule never finishes a hand whose skipped charge is still owed; `OnSpellFired` applies it after the drain (spec 012).
 - Only `SpellSystemController` writes the game's voice timer (`VoiceTimer::Write`), and only while `ShoutCooldownsActive()` (spec 013).
 - A plugin equip or restore of the voice slot is followed by `WriteVoiceTimer(<form>)` in the same call, before any shout dispatch (spec 013).
-- Textures are created only on the main thread, which also runs the Present hook. `IconDecodeWorker` never touches `RE::`, D3D or `MagicState`, and the Wheeler icon index is written only at `kDataLoaded` (spec 016).
 - In dual-cast mode (`_session.isDualCasting`), both hands must always restart DOWN together. Any UP dispatched for one hand must be paired with an UP for the other in the same frame so both go DOWN on the next frame — otherwise the game's behavior machine exits dual-cast and fires individual casts.
