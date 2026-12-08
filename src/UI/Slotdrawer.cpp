@@ -884,7 +884,8 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
             for (int i = 0; i < n; ++i) {
                 const auto& sv = v.slots[i];
-                const bool castable = !sv.hasSpells || sv.canCast;
+                // Spec 018: a slot whose shout, power or spell the character lacks looks like one it cannot pay for.
+                const bool castable = sv.owned && (!sv.hasSpells || sv.canCast);
                 auto& anim = s_manaAnim[i];
 
                 if (castable && !anim.wasCastable && anim.pulseT < 0.f) anim.pulseT = 0.f;

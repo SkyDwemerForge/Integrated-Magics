@@ -472,6 +472,15 @@ namespace IntegratedMagic {
         result.leftAttack = stopAttack(Left);
         result.rightAttack = stopAttack(Right);
 
+        // Spec 018 (FR-015, research R7): a held shout input is released on every forced exit, like the attacks.
+        if (_shout.held) {
+            const float held = (_shout.heldSecs > 0.f) ? _shout.heldSecs : 0.1f;
+            MAGIC_DEBUG_LOG("[State] ForceExit: shout input released held={:.3f}s", held);
+            result.shout = StopDispatchIntent{held};
+            _shout.held = false;
+            _shout.heldSecs = 0.f;
+        }
+
         if (auto* pc = GetPlayer(); pc && !pc->IsDead() && _restore.snapshot.valid) {
             auto plan = BuildRestoreSnapshotPlan(pc);
             if (plan.valid) {

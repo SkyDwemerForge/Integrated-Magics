@@ -10,6 +10,7 @@
 #include "Domain/ShoutCooldowns.h"
 #include "Domain/SlotCooldownTracker.h"
 #include "Domain/SlotCostUtil.h"
+#include "Domain/SlotOwnership.h"
 #include "Domain/SpellCooldowns.h"
 #include "Domain/State.h"
 #include "PCH.h"
@@ -185,6 +186,7 @@ namespace Application {
             const auto afford = IntegratedMagic::ComputeSlotAffordability(i);
             v.slots[i].hasSpells = afford.hasSpells;
             v.slots[i].canCast = afford.canCast;
+            v.slots[i].owned = IntegratedMagic::ComputeSlotOwnership(i).owned;
             const auto cd = IntegratedMagic::SlotCooldownTracker::Get().GetSlotInfo(i);
             v.slots[i].onCooldown = cd.onCooldown;
             v.slots[i].justFinishedCooldown = cd.justFinished;

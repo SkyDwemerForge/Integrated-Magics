@@ -16,6 +16,37 @@ namespace IntegratedMagic {
         return false;
     }
 
+    namespace {
+        RE::MagicCaster* VoiceCaster(RE::PlayerCharacter* player) {
+            return player ? player->GetMagicCaster(RE::MagicSystem::CastingSource::kOther) : nullptr;
+        }
+    }
+
+    bool IsVoiceStarted(RE::PlayerCharacter* player, const RE::TESForm* form) {
+        const auto* caster = VoiceCaster(player);
+        if (!caster || !form || caster->state.get() == RE::MagicCaster::State::kNone) return false;
+        const auto* current = caster->currentSpell;
+        if (!current) return false;
+        if (current == form) return true;
+        // Never HighProcessData::currentShout: it stays set after a shout ends (research R6).
+        if (const auto* shout = form->As<RE::TESShout>()) {
+            for (const auto& variation : shout->variations) {
+                if (variation.spell && variation.spell == current) return true;
+            }
+        }
+        return false;
+    }
+
+    RE::MagicCaster::State VoiceCasterState(RE::PlayerCharacter* player) {
+        const auto* caster = VoiceCaster(player);
+        return caster ? caster->state.get() : RE::MagicCaster::State::kNone;
+    }
+
+    RE::FormID VoiceCasterSpell(RE::PlayerCharacter* player) {
+        const auto* caster = VoiceCaster(player);
+        return caster && caster->currentSpell ? caster->currentSpell->GetFormID() : 0;
+    }
+
     bool CasterSpellMismatch(RE::ActorMagicCaster* caster, RE::SpellItem const* expected) {
         if (!caster || !expected) return false;
         auto const* cur = caster->currentSpell ? caster->currentSpell->As<RE::SpellItem>() : nullptr;

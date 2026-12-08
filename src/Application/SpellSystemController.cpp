@@ -517,9 +517,10 @@ namespace Application {
     }
 
     void SpellSystemController::HandleForceExitResult(IntegratedMagic::StateExitResult result) const {
-        MAGIC_DEBUG_LOG("[SpellSystem] HandleForceExitResult: L={} R={} restore={} finalize={} resetShout={}",
-                        result.leftAttack.has_value(), result.rightAttack.has_value(), result.restorePlan.has_value(),
-                        result.finalizeAfterController, result.resetShoutAfterController);
+        MAGIC_DEBUG_LOG("[SpellSystem] HandleForceExitResult: L={} R={} shout={} restore={} finalize={} resetShout={}",
+                        result.leftAttack.has_value(), result.rightAttack.has_value(), result.shout.has_value(),
+                        result.restorePlan.has_value(), result.finalizeAfterController,
+                        result.resetShoutAfterController);
         using enum IntegratedMagic::Hand;
         auto& state = IntegratedMagic::MagicState::Get();
 
@@ -530,6 +531,9 @@ namespace Application {
         if (result.rightAttack) {
             IntegratedMagic::detail::DispatchAttack(Right, 0.0f, result.rightAttack->heldSecs);
         }
+
+        // Spec 018 (FR-015): the shout input a forced exit released.
+        if (result.shout) IntegratedMagic::detail::DispatchShout(0.0f, result.shout->heldSecs);
 
         if (result.restorePlan) {
             ExecuteRestoreSnapshotPlan(*result.restorePlan);
