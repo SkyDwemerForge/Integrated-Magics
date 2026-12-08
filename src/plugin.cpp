@@ -224,6 +224,12 @@ namespace {
             case SKSE::MessagingInterface::kNewGame: {
                 Application::SpellSystemController::Get().ClearSpellCooldowns("new game");
                 Application::SpellSystemController::Get().ClearShoutCooldowns(Application::ShoutSyncReason::NewGame);
+                // A new character starts with empty slots and no save key. Without this, the slots of the save played
+                // before carried over, and the new character's first save stored them as its own.
+                IntegratedMagic::Config::MagicConfigAdapter::Get().ClearSlots();
+                g_pendingEssPath.clear();
+                g_currentEssPath.clear();
+                MAGIC_DEBUG_LOG("[SaveLoad] kNewGame: slots cleared, save key reset");
                 break;
             }
             default:
