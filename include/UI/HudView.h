@@ -33,6 +33,7 @@ namespace IntegratedMagic::HUD {
 
         bool hasSpells{};
         bool canCast{};
+        bool owned{true};  // spec 018: false when the character does not have the slot's shout, power or spell
         bool onCooldown{};
         bool onShoutCooldown{};  // the slot's shout has a running separate cooldown (spec 013); the popup shows it
         bool justFinishedCooldown{};

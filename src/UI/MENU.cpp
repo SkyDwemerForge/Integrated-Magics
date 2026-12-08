@@ -1,5 +1,6 @@
 #include "UI/Menu.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -1373,10 +1374,23 @@ namespace {
                 ImGuiMCP::ImGuiTableFlags_RowBg | ImGuiMCP::ImGuiTableFlags_SizingFixedFit;
             ImGuiMCP::BeginTable("##SpellCooldowns", 1 + static_cast<int>(IntegratedMagic::kSpellLevelCount),
                                  kTableFlags)) {
-            ImGuiMCP::TableSetupColumn("##type", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 110.0f);
+            // Sized from the menu's font: a fixed width left room for one digit once the step buttons were drawn.
+            // A value cell fits the widest value ("600.0 s"), its frame padding and the two step buttons.
+            const auto* style = ImGuiMCP::GetStyle();
+            const float frameH = ImGuiMCP::GetFrameHeight();
+            const float valueW = ImGuiMCP::CalcTextSize("600.0 s").x + style->FramePadding.x * 2.0f +
+                                 2.0f * (frameH + style->ItemInnerSpacing.x) + frameH * 0.5f;
+            float typeW = 0.0f;
+            for (const auto& row : kRows) {
+                typeW = std::max(typeW, ImGuiMCP::CalcTextSize(S::Get(row.key, row.fallback).c_str()).x);
+            }
+            ImGuiMCP::TableSetupColumn("##type", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed,
+                                       typeW + style->FramePadding.x * 2.0f);
             for (const auto& lv : kLevels) {
-                ImGuiMCP::TableSetupColumn(S::Get(lv.key, lv.fallback).c_str(),
-                                           ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 120.0f);
+                const std::string header = S::Get(lv.key, lv.fallback);
+                const float headerW = ImGuiMCP::CalcTextSize(header.c_str()).x + style->FramePadding.x * 2.0f;
+                ImGuiMCP::TableSetupColumn(header.c_str(), ImGuiMCP::ImGuiTableColumnFlags_WidthFixed,
+                                           std::max(valueW, headerW));
             }
             ImGuiMCP::TableHeadersRow();
 

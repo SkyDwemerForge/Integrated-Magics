@@ -120,6 +120,10 @@ namespace IntegratedMagic {
         bool isPower{false};
         float powerAutoSecs{0.f};
         bool waitingStopEvent{false};
+        // Spec 018 (research R6): the voice started this slot's shout or power; until then startWaitSecs counts
+        // unpaused time, and at kMaxShoutStartSecs the slot ends.
+        bool started{false};
+        float startWaitSecs{0.f};
 
         bool Active() const noexcept { return modeShoutID != 0; }
         void Reset() { *this = {}; }
@@ -309,6 +313,7 @@ namespace IntegratedMagic {
         bool _inSlotSetup{false};
 
         static constexpr float kMaxActiveTimeoutSecs = 30.f;
+        static constexpr float kMaxShoutStartSecs = 1.5f;
         // Retry bound: a plugin-cast hand with no stable cast after this long ends the session (spec 005, Q2, R7).
         static constexpr float kMaxCastStartSecs = 1.0f;
         // At most this much equip/draw animation time is kept out of the retry bound (spec 007, Constitution III).

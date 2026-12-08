@@ -4,6 +4,7 @@
 #include "Config/Slots.h"
 #include "Domain/CasterUtil.h"
 #include "Domain/SlotCostUtil.h"
+#include "Domain/SlotOwnership.h"
 #include "Domain/State.h"
 #include "PCH.h"
 #include "Shared/AttackEnabledResult.h"
@@ -13,6 +14,18 @@
 #include "Shared/SpellClassify.h"
 
 namespace IntegratedMagic {
+
+    namespace {
+        // Spec 018 (contract section 2): true when the slot holds a form the character does not have; the press is then
+        // refused before any session, gear, input or cooldown change.
+        bool RefuseUnownedSlot(int slot) {
+            const auto own = ComputeSlotOwnership(slot);
+            if (!own.assigned || own.owned) return false;
+            MAGIC_DEBUG_LOG("[State] OnSlotPressed: slot={} press REFUSED: {}={:#010x} not owned ({})", slot,
+                            ToString(own.kind), own.missingID, ToString(own.reason));
+            return true;
+        }
+    }
 
     void MagicState::SetModeSpellsFromHand(Hand hand, RE::SpellItem* spell) {
         if (IsLeft(hand))
@@ -144,6 +157,8 @@ namespace IntegratedMagic {
             _shout.finished = false;
             _shout.isPower = (out.shoutForm->As<RE::SpellItem>() != nullptr);
             _shout.powerAutoSecs = 0.f;
+            _shout.started = false;
+            _shout.startWaitSecs = 0.f;
             ResetHandMode(Hand::Left);
             _left.finished = true;
             ResetHandMode(Hand::Right);
@@ -271,6 +286,9 @@ namespace IntegratedMagic {
                 return action;
             }
 
+            // Spec 018 (FR-001 to FR-003): a shout or power the character does not have changes nothing.
+            if (RefuseUnownedSlot(slot)) return action;
+
             if (_session.active && slot != _session.activeSlot) {
                 if (!CanOverwriteNow()) return action;
 
@@ -354,6 +372,9 @@ namespace IntegratedMagic {
             }
             return action;
         }
+
+        // Spec 018 (FR-004, FR-005): before the affordability check, which ends an active session.
+        if (RefuseUnownedSlot(slot)) return action;
 
         if (_session.active && slot != _session.activeSlot) {
             if (!CanOverwriteNow()) return action;

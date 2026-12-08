@@ -265,6 +265,9 @@ namespace IntegratedMagic {
         if (!_session.active || _shout.modeShoutID == 0 || _shout.finished) return result;
         if (_shout.isPower) return result;
 
+        // A stop proves a start: the spec 018 deadline no longer applies (research R6).
+        _shout.started = true;
+
         MAGIC_DEBUG_LOG("[State] OnShoutStop: modeShoutID={:#010x} waitingStopEvent={}", _shout.modeShoutID,
                         _shout.waitingStopEvent);
 
@@ -1060,6 +1063,41 @@ namespace IntegratedMagic {
                 MAGIC_DEBUG_LOG("[State] PumpAutomatic: TIMEOUT -> ForceExit");
                 mergeForceExit(ForceExit());
                 return result;
+            }
+        }
+
+        // Spec 018 (FR-013, contract section 3): a shout or power the voice has not started within 1.5 s of unpaused
+        // time ends the slot, instead of waiting for the 30 s timeout.
+        if (_shout.modeShoutID != 0 && !_shout.finished && !_shout.started) {
+            auto* player = GetPlayer();
+            if (IsVoiceStarted(player, RE::TESForm::LookupByID(_shout.modeShoutID))) {
+                _shout.started = true;
+                MAGIC_DEBUG_LOG(
+                    "[State] ShoutStart: slot={} form={:#010x} started after {:.2f}s (caster={} spell={:#010x})",
+                    _session.activeSlot, _shout.modeShoutID, _shout.startWaitSecs,
+                    static_cast<int>(VoiceCasterState(player)), VoiceCasterSpell(player));
+            } else {
+#ifdef MAGIC_DEBUG_LOGGING
+                if (_shout.startWaitSecs == 0.f && VoiceCasterState(player) != RE::MagicCaster::State::kNone) {
+                    MAGIC_DEBUG_LOG(
+                        "[State] ShoutStart: slot={} form={:#010x} voice busy with spell={:#010x} -> not this slot's "
+                        "start",
+                        _session.activeSlot, _shout.modeShoutID, VoiceCasterSpell(player));
+                }
+#endif
+                _shout.startWaitSecs += dt > 0.f ? dt : 0.f;
+                if (_shout.startWaitSecs >= kMaxShoutStartSecs) {
+                    MAGIC_DEBUG_LOG("[State] ShoutStart: slot={} form={:#010x} did not start in {:.2f}s -> ForceExit",
+                                    _session.activeSlot, _shout.modeShoutID, _shout.startWaitSecs);
+                    if (_shout.held) {
+                        result.stopShout = StopDispatchIntent{(_shout.heldSecs > 0.f) ? _shout.heldSecs : 0.1f};
+                        _shout.held = false;
+                        _shout.heldSecs = 0.f;
+                    }
+                    _shout.finished = true;
+                    mergeForceExit(ForceExit());
+                    return result;
+                }
             }
         }
 
