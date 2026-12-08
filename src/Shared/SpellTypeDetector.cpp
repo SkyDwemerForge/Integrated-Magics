@@ -34,4 +34,16 @@ namespace IntegratedMagic {
         if (!effect || !effect->baseEffect) return SpellLevel::Novice;
         return SpellLevelFromMinimumSkill(static_cast<int>(effect->baseEffect->GetMinimumSkillLevel()));
     }
+
+    bool SummonsWeapon(const RE::MagicItem* spell, RE::FormID weapon) {
+        if (!spell || weapon == 0) return false;
+        using Arch = RE::EffectArchetypes::ArchetypeID;
+        for (const auto* entry : spell->effects) {
+            if (!entry || !entry->baseEffect || entry->baseEffect->GetArchetype() != Arch::kBoundWeapon) continue;
+            if (const auto* summoned = entry->baseEffect->data.associatedForm;
+                summoned && summoned->GetFormID() == weapon)
+                return true;
+        }
+        return false;
+    }
 }

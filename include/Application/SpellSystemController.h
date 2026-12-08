@@ -43,6 +43,8 @@ namespace Application {
         void NotifyMenuOpen(std::string_view menuName) const;
         void OnConfigChanged() const;
         void NotifyForeignEquip() const;
+        // Spec 017 (R10): the active slot's summoned bound weapon was unequipped by the game.
+        void NotifyBoundWeaponDismissed(RE::FormID weapon) const;
         [[nodiscard]] bool IsSpellSystemActive() const;
         [[nodiscard]] int ActiveSlot() const;
         [[nodiscard]] bool IsInSlotSetup() const;
