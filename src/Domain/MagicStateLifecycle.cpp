@@ -82,6 +82,7 @@ namespace IntegratedMagic {
         _session.activeSlot = slot;
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
+        _session.ClearDeferredRight();
         ResetHandMode(Hand::Left);
         ResetHandMode(Hand::Right);
         _aa.Reset();
@@ -434,6 +435,7 @@ namespace IntegratedMagic {
 
         _session.activeSlot = newSlot;
         _session.isDualCasting = false;
+        _session.ClearDeferredRight();
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
         ResetHandMode(Hand::Left);
