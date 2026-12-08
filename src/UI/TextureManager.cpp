@@ -1,11 +1,16 @@
 #include "UI/TextureManager.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
+#include <system_error>
+#include <unordered_map>
 #include <utility>
 
 #include "PCH.h"
+#include "UI/IconDecodeWorker.h"
+#include "UI/WheelerIconName.h"
 
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVG_ALL_COLOR_KEYWORDS
@@ -25,6 +30,35 @@ namespace IntegratedMagic {
 
         bool g_iconColorGradeApplied = false;
         IconColorGrade g_iconColorGrade{};
+
+        IconColorGrade WantedColorGrade() {
+            const auto& st = StyleConfig::Get();
+            return {st.iconTintColor, st.iconSaturation, st.iconBrightness, std::clamp(st.iconTintStrength, 0.f, 1.f)};
+        }
+
+        std::string ToLowerAscii(std::string_view s) {
+            std::string out{s};
+            for (auto& c : out) c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+            return out;
+        }
+
+        bool HasSvgExtension(const std::filesystem::path& path) {
+            return ToLowerAscii(path.extension().string()) == ".svg";
+        }
+
+#ifdef MAGIC_DEBUG_LOGGING
+        // Logs a form's icon source when it changes (spec 016, contract section 4): once per form, and again when a
+        // form moves from built-in to wheeler after its upload. Never per frame.
+        void LogIconSource(RE::FormID id, const char* source) {
+            static std::unordered_map<RE::FormID, const char*> lastLogged;
+            auto [it, inserted] = lastLogged.try_emplace(id, source);
+            if (!inserted) {
+                if (std::string_view{it->second} == source) return;
+                it->second = source;
+            }
+            MAGIC_DEBUG_LOG("[TextureManager] icon source: form={:#010x} -> {}", id, source);
+        }
+#endif
     }
 
     std::string TextureManager::NormalizePluginName(std::string s) {
@@ -145,9 +179,7 @@ namespace IntegratedMagic {
     }
 
     void TextureManager::UpdateIconColorGrading() {
-        const auto& st = StyleConfig::Get();
-        const IconColorGrade wanted = {st.iconTintColor, st.iconSaturation, st.iconBrightness,
-                                       std::clamp(st.iconTintStrength, 0.f, 1.f)};
+        const IconColorGrade wanted = WantedColorGrade();
         if (g_iconColorGradeApplied && wanted == g_iconColorGrade) return;
 
         const auto update = [&](auto& images) {
@@ -159,6 +191,11 @@ namespace IntegratedMagic {
         update(icons_);
         update(stable_form_icons_);
         update(legacy_formid_icons_);
+        for (auto& [_, entry] : wheeler_icons_) {
+            if (entry.state != WheelerIconState::Ready) continue;
+            UpdateImageColorGrading(entry.image, wanted.tintColor, wanted.saturation, wanted.brightness,
+                                    wanted.tintStrength);
+        }
 
         g_iconColorGrade = wanted;
         g_iconColorGradeApplied = true;
@@ -322,20 +359,184 @@ namespace IntegratedMagic {
                         stable_form_icons_.size(), legacy_formid_icons_.size());
     }
 
-    const TextureManager::Image& TextureManager::GetSpellIcon(const RE::SpellItem* spell) {
-        if (spell) {
-            const auto stableKey = MakeStableFormKey(spell);
+    void TextureManager::ApplyCurrentColorGrading(Image& image) {
+        const IconColorGrade wanted = WantedColorGrade();
+        UpdateImageColorGrading(image, wanted.tintColor, wanted.saturation, wanted.brightness, wanted.tintStrength);
+    }
 
-            if (!stableKey.empty()) {
-                if (auto it = stable_form_icons_.find(stableKey); it != stable_form_icons_.end()) {
-                    return it->second;
-                }
+    void TextureManager::IndexWheelerIcons() {
+        wheeler_index_.clear();
+
+#ifdef MAGIC_DEBUG_LOGGING
+        const auto t0 = std::chrono::steady_clock::now();
+#endif
+        std::error_code ec;
+        if (!std::filesystem::is_directory(wheeler_icon_dir_, ec)) {
+            MAGIC_DEBUG_LOG("[TextureManager] Wheeler icons: folder not found ({})", wheeler_icon_dir_);
+            return;
+        }
+
+        // Sorted by lower-cased file name, so the same file wins a duplicate at every start (research R7).
+        std::vector<std::pair<std::string, std::filesystem::path>> files;
+        for (std::filesystem::directory_iterator it(wheeler_icon_dir_, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code fileEc;
+            if (!it->is_regular_file(fileEc)) continue;
+            files.emplace_back(ToLowerAscii(it->path().filename().string()), it->path());
+        }
+        std::ranges::sort(files, {}, &std::pair<std::string, std::filesystem::path>::first);
+
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        if (!dataHandler) {
+            spdlog::error("[TextureManager] Wheeler icons: TESDataHandler not available");
+            return;
+        }
+
+        // Loaded plugins by lower-cased name, so a file may write the plugin name in any case.
+        std::unordered_map<std::string, const RE::TESFile*> loaded;
+        const auto addFiles = [&loaded](const RE::TESFile* const* list, std::size_t count) {
+            if (!list) return;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (const auto* file = list[i]) loaded.try_emplace(ToLowerAscii(file->GetFilename()), file);
             }
+        };
+        const auto& dh = *dataHandler;
+        addFiles(dh.GetLoadedMods(), dh.GetLoadedModCount());
+        addFiles(dh.GetLoadedLightMods(), dh.GetLoadedLightModCount());
 
-            if (auto it = legacy_formid_icons_.find(spell->GetFormID()); it != legacy_formid_icons_.end()) {
-                return it->second;
+        std::unordered_map<RE::FormID, std::string> keptName;
+        [[maybe_unused]] std::size_t ignored = 0;
+        for (const auto& [lowerName, path] : files) {
+            const std::string fileName = path.filename().string();
+            const auto skip = [&]([[maybe_unused]] std::string_view reason) {
+                ++ignored;
+                MAGIC_DEBUG_LOG("[TextureManager] Wheeler icon ignored: {} ({})", fileName, reason);
+            };
+
+            if (!HasSvgExtension(path)) {
+                skip("not svg");
+                continue;
+            }
+            const auto name = ParseWheelerIconName(fileName);
+            if (!name) {
+                skip("bad name");
+                continue;
+            }
+            const auto pluginIt = loaded.find(ToLowerAscii(name->plugin));
+            if (pluginIt == loaded.end()) {
+                skip(std::format("plugin not loaded: {}", name->plugin));
+                continue;
+            }
+            auto* form = dataHandler->LookupForm(name->localID, pluginIt->second->GetFilename());
+            if (!form) {
+                skip("form not found");
+                continue;
+            }
+            if (!form->As<RE::SpellItem>() && !form->As<RE::TESShout>()) {
+                skip("not a spell, shout or power");
+                continue;
+            }
+            const RE::FormID id = form->GetFormID();
+            if (const auto kept = keptName.find(id); kept != keptName.end()) {
+                skip(std::format("duplicate of {}", kept->second));
+                continue;
+            }
+            keptName.emplace(id, fileName);
+            wheeler_index_.emplace(id, path.string());
+        }
+
+#ifdef MAGIC_DEBUG_LOGGING
+        const auto ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        MAGIC_DEBUG_LOG("[TextureManager] Wheeler icons: {} indexed, {} ignored in {:.1f} ms ({})",
+                        wheeler_index_.size(), ignored, ms, wheeler_icon_dir_);
+#endif
+    }
+
+    void TextureManager::QueueWheelerIcon(RE::FormID id) {
+        if (wheeler_icons_.contains(id)) return;
+        const auto indexed = wheeler_index_.find(id);
+        if (indexed == wheeler_index_.end()) return;
+
+        wheeler_icons_.try_emplace(id);
+        IconDecodeWorker::Submit({id, indexed->second, kWheelerIconPx});
+        MAGIC_DEBUG_LOG("[TextureManager] Wheeler icon queued: form={:#010x} ({})", id,
+                        std::filesystem::path(indexed->second).filename().string());
+    }
+
+    const TextureManager::Image* TextureManager::FindFormIcon(const RE::TESForm* form, const char** source) {
+        if (!form) return nullptr;
+
+        if (const auto stableKey = MakeStableFormKey(form); !stableKey.empty()) {
+            if (auto it = stable_form_icons_.find(stableKey); it != stable_form_icons_.end()) {
+                if (source) *source = "unique";
+                return &it->second;
             }
         }
+
+        const RE::FormID id = form->GetFormID();
+        if (auto it = legacy_formid_icons_.find(id); it != legacy_formid_icons_.end()) {
+            if (source) *source = "unique (legacy)";
+            return &it->second;
+        }
+
+        if (wheeler_index_.contains(id)) {
+            QueueWheelerIcon(id);
+            if (auto it = wheeler_icons_.find(id);
+                it != wheeler_icons_.end() && it->second.state == WheelerIconState::Ready) {
+                if (source) *source = "wheeler";
+                return &it->second.image;
+            }
+        }
+
+        if (source) *source = "built-in";
+        return nullptr;
+    }
+
+    void TextureManager::RequestFormIcons(std::span<const RE::FormID> formIDs) {
+        if (wheeler_index_.empty()) return;
+        for (const RE::FormID id : formIDs) {
+            if (!id) continue;
+            // FindFormIcon queues the Wheeler icon only when the form has no unique/ icon, and only once.
+            if (const auto* form = RE::TESForm::LookupByID(id)) (void)FindFormIcon(form);
+        }
+    }
+
+    void TextureManager::PumpIconUploads() {
+        if (wheeler_icons_.empty()) return;
+
+#ifdef MAGIC_DEBUG_LOGGING
+        static std::uint64_t frame = 0;
+        ++frame;
+#endif
+        for (auto& r : IconDecodeWorker::Take(kMaxIconUploadsPerFrame)) {
+            auto it = wheeler_icons_.find(r.formID);
+            if (it == wheeler_icons_.end()) continue;
+            auto& entry = it->second;
+
+            if (r.ok && CreateTextureFromPixels(r.image, entry.image)) {
+                ApplyCurrentColorGrading(entry.image);
+                entry.state = WheelerIconState::Ready;
+                MAGIC_DEBUG_LOG(
+                    "[TextureManager] Wheeler icon ready: frame={} form={:#010x} {} {}x{}, decoded in {:.1f} ms", frame,
+                    r.formID, std::filesystem::path(r.path).filename().string(), entry.image.width, entry.image.height,
+                    r.ms);
+            } else {
+                if (entry.image.texture) {
+                    entry.image.texture->Release();
+                    entry.image.texture = nullptr;
+                }
+                entry.state = WheelerIconState::Failed;
+                spdlog::error("[TextureManager] Wheeler icon failed to load: {}", r.path);
+            }
+        }
+    }
+
+    const TextureManager::Image& TextureManager::GetSpellIcon(const RE::SpellItem* spell) {
+        const char* source = "built-in";
+        const Image* img = FindFormIcon(spell, &source);
+#ifdef MAGIC_DEBUG_LOGGING
+        if (spell) LogIconSource(spell->GetFormID(), source);
+#endif
+        if (img) return *img;
 
         return GetIcon(ClassifySpell(spell));
     }
@@ -350,24 +551,19 @@ namespace IntegratedMagic {
             return GetIcon(SpellIconType::spell_default);
         }
 
-        const auto stableKey = MakeStableFormKey(form);
-
-        if (!stableKey.empty()) {
-            if (auto it = stable_form_icons_.find(stableKey); it != stable_form_icons_.end()) {
-                return it->second;
-            }
-        }
-
-        if (auto it = legacy_formid_icons_.find(formID); it != legacy_formid_icons_.end()) {
-            return it->second;
-        }
+        const char* source = "built-in";
+        const Image* img = FindFormIcon(form, &source);
+#ifdef MAGIC_DEBUG_LOGGING
+        LogIconSource(formID, source);
+#endif
+        if (img) return *img;
 
         if (form->As<RE::TESShout>()) {
             return GetIcon(SpellIconType::shout);
         }
 
         if (auto const* spell = form->As<RE::SpellItem>()) {
-            return GetSpellIcon(spell);
+            return GetIcon(ClassifySpell(spell));
         }
 
         return GetIcon(SpellIconType::spell_default);
@@ -527,23 +723,15 @@ namespace IntegratedMagic {
         }
     }
 
-    bool TextureManager::LoadSVG(const char* path, Image& out, int targetSize) {
-        auto* device = RE::BSGraphics::Renderer::GetDevice();
-        if (!device) {
-            spdlog::error("[TextureManager] BSGraphics::Renderer::GetDevice() retornou null.");
-            return false;
-        }
-
+    bool DecodeSvgFile(const char* path, int targetSize, DecodedSvg& out) {
         auto* svg = nsvgParseFromFile(path, "px", 96.0f);
         if (!svg) return false;
 
-        auto* rast = nsvgCreateRasterizer();
         const float svgW = svg->width;
         const float svgH = svg->height;
 
         if (svgW <= 0.f || svgH <= 0.f) {
             nsvgDelete(svg);
-            nsvgDeleteRasterizer(rast);
             return false;
         }
 
@@ -557,20 +745,43 @@ namespace IntegratedMagic {
             w = static_cast<int>(svgW);
             h = static_cast<int>(svgH);
         }
+        if (w <= 0 || h <= 0) {
+            nsvgDelete(svg);
+            return false;
+        }
 
-        auto* data = static_cast<unsigned char*>(malloc(w * h * 4));
+        auto* rast = nsvgCreateRasterizer();
+        if (!rast) {
+            nsvgDelete(svg);
+            return false;
+        }
+
+        out.rgba.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u, 0);
 
         const float tx = (w - svgW * scale) * 0.5f;
         const float ty = (h - svgH * scale) * 0.5f;
-        nsvgRasterize(rast, svg, tx, ty, scale, data, w, h, w * 4);
+        nsvgRasterize(rast, svg, tx, ty, scale, out.rgba.data(), w, h, w * 4);
         nsvgDelete(svg);
         nsvgDeleteRasterizer(rast);
+
+        out.width = w;
+        out.height = h;
+        return true;
+    }
+
+    bool TextureManager::CreateTextureFromPixels(const DecodedSvg& px, Image& out) {
+        auto* device = RE::BSGraphics::Renderer::GetDevice();
+        if (!device) {
+            spdlog::error("[TextureManager] BSGraphics::Renderer::GetDevice() retornou null.");
+            return false;
+        }
+        if (px.width <= 0 || px.height <= 0 || px.rgba.empty()) return false;
 
         auto* d3dDevice = reinterpret_cast<ID3D11Device*>(device);
 
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = static_cast<UINT>(w);
-        desc.Height = static_cast<UINT>(h);
+        desc.Width = static_cast<UINT>(px.width);
+        desc.Height = static_cast<UINT>(px.height);
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -579,13 +790,12 @@ namespace IntegratedMagic {
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
         D3D11_SUBRESOURCE_DATA sub{};
-        sub.pSysMem = data;
-        sub.SysMemPitch = static_cast<UINT>(w * 4);
+        sub.pSysMem = px.rgba.data();
+        sub.SysMemPitch = static_cast<UINT>(px.width * 4);
 
         ID3D11Texture2D* tex{nullptr};
         HRESULT hr = d3dDevice->CreateTexture2D(&desc, &sub, &tex);
-        out.sourcePixels.assign(data, data + w * h * 4);
-        free(data);
+        out.sourcePixels = px.rgba;
         if (FAILED(hr) || !tex) return false;
 
         D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc{};
@@ -598,8 +808,17 @@ namespace IntegratedMagic {
         tex->Release();
         if (FAILED(hr)) return false;
 
-        out.width = w;
-        out.height = h;
+        out.width = px.width;
+        out.height = px.height;
         return true;
+    }
+
+    bool TextureManager::LoadSVG(const char* path, Image& out, int targetSize) {
+        if (!RE::BSGraphics::Renderer::GetDevice()) {
+            spdlog::error("[TextureManager] BSGraphics::Renderer::GetDevice() retornou null.");
+            return false;
+        }
+        DecodedSvg px;
+        return DecodeSvgFile(path, targetSize, px) && CreateTextureFromPixels(px, out);
     }
 }
