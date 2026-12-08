@@ -76,6 +76,16 @@ namespace IntegratedMagic {
         RE::FormID activeRightID{0};
         RE::FormID activeShoutID{0};
 
+        // Spec 019: a two-spell slot activated sheathed draws with the left spell only; the slot's right spell waits
+        // here until the hands are drawn, then is equipped (skip equip animation) and both hands are pressed together.
+        RE::SpellItem* deferredRightSpell{nullptr};
+        float deferredRightWaitSecs{0.f};
+
+        void ClearDeferredRight() {
+            deferredRightSpell = nullptr;
+            deferredRightWaitSecs = 0.f;
+        }
+
         void Reset() { *this = {}; }
     };
 
@@ -232,6 +242,7 @@ namespace IntegratedMagic {
             _restore.ClearDirty();
             _session.active = false;
             _session.activeSlot = -1;
+            _session.ClearDeferredRight();
         }
 
         static RE::PlayerCharacter* GetPlayer() { return RE::PlayerCharacter::GetSingleton(); }
@@ -314,6 +325,8 @@ namespace IntegratedMagic {
 
         static constexpr float kMaxActiveTimeoutSecs = 30.f;
         static constexpr float kMaxShoutStartSecs = 1.5f;
+        // Spec 019: the longest wait for the left-hand draw before the deferred right spell is equipped anyway.
+        static constexpr float kMaxDeferredRightEquipSecs = 1.5f;
         // Retry bound: a plugin-cast hand with no stable cast after this long ends the session (spec 005, Q2, R7).
         static constexpr float kMaxCastStartSecs = 1.0f;
         // At most this much equip/draw animation time is kept out of the retry bound (spec 007, Constitution III).

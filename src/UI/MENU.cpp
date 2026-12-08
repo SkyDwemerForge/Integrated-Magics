@@ -1375,11 +1375,12 @@ namespace {
             ImGuiMCP::BeginTable("##SpellCooldowns", 1 + static_cast<int>(IntegratedMagic::kSpellLevelCount),
                                  kTableFlags)) {
             // Sized from the menu's font: a fixed width left room for one digit once the step buttons were drawn.
-            // A value cell fits the widest value ("600.0 s"), its frame padding and the two step buttons.
+            // A value cell fits the widest value ("600.0 s"), its frame padding and the two step buttons, plus a
+            // 2 px margin (was half a frame height: the cells looked too wide).
             const auto* style = ImGuiMCP::GetStyle();
             const float frameH = ImGuiMCP::GetFrameHeight();
             const float valueW = ImGuiMCP::CalcTextSize("600.0 s").x + style->FramePadding.x * 2.0f +
-                                 2.0f * (frameH + style->ItemInnerSpacing.x) + frameH * 0.5f;
+                                 2.0f * (frameH + style->ItemInnerSpacing.x) + 2.0f;
             float typeW = 0.0f;
             for (const auto& row : kRows) {
                 typeW = std::max(typeW, ImGuiMCP::CalcTextSize(S::Get(row.key, row.fallback).c_str()).x);

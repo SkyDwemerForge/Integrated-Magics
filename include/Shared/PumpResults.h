@@ -73,6 +73,10 @@ namespace IntegratedMagic {
 
         bool finalizeAfterExecution{false};
         bool resetShoutAfterExecution{false};
+
+        // Spec 019: the hands are drawn; the controller equips this right spell (skip equip animation), then runs
+        // OnEquipComplete and presses the hands it returns, together.
+        RE::SpellItem* equipDeferredRight{nullptr};
     };
 
 }

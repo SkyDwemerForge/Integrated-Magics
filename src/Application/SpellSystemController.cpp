@@ -121,6 +121,20 @@ namespace Application {
 
             const auto autoResult = IntegratedMagic::MagicState::Get().PumpAutomatic(dt);
 
+            // Spec 019: the hands are drawn; equip the deferred right spell without its equip animation, then press
+            // the hands OnEquipComplete returns, in the same frame (Constitution IV).
+            if (autoResult.equipDeferredRight) {
+                if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
+                    IntegratedMagic::MagicAction::EquipSpellInHand(pc, autoResult.equipDeferredRight,
+                                                                   IntegratedMagic::Hand::Right, true);
+                    const auto eqResult = IntegratedMagic::MagicState::Get().OnEquipComplete();
+                    MAGIC_DEBUG_LOG("[SpellSystem] DeferredRight: equipped -> dispatchL={} dispatchR={}",
+                                    eqResult.dispatchLeft, eqResult.dispatchRight);
+                    if (eqResult.dispatchLeft) DispatchAttackPress(IntegratedMagic::Hand::Left);
+                    if (eqResult.dispatchRight) DispatchAttackPress(IntegratedMagic::Hand::Right);
+                }
+            }
+
             if (autoResult.forceChargeLeft || autoResult.forceChargeRight) {
                 if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
                     if (autoResult.forceChargeLeft)
@@ -195,17 +209,39 @@ namespace Application {
 
             if (action.finalizeAfterController) state.FinalizeRestoreSnapshotPlan(action.resetShoutAfterController);
 
+            // Spec 019: first, before the draw and the equips.
+            if (action.clearRightSpell) {
+                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: right spell {:#010x} cleared for the cast",
+                                action.clearRightSpell->GetFormID());
+                IntegratedMagic::MagicAction::ClearHandSpell(player, action.clearRightSpell,
+                                                             IntegratedMagic::Hand::Right);
+                MAGIC_DEBUG_LOG("[SpellSystem] Clear hands (after): {}", IntegratedMagic::DescribeHandsForLog(player));
+            }
+
             if (action.needsSkipEquipVars) {
                 IntegratedMagic::MagicAction::ResetSkipEquipToken();
                 IntegratedMagic::MagicAction::SetSkipEquipVars(player, true);
-                const bool hasRightSpell = std::any_of(
-                    action.spellsToEquip.begin(), action.spellsToEquip.end(),
-                    [](const IntegratedMagic::EquipIntent& i) { return i.hand == IntegratedMagic::Hand::Right; });
-                if (hasRightSpell) player->DrawWeaponMagicHands(true);
+                if (action.raiseHands) {
+                    MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: DrawWeaponMagicHands(true) (raiseHands)");
+                    player->DrawWeaponMagicHands(true);
+                }
+            }
+
+            // Spec 019: hands drawn, two-spell slot: the full equip animation raises both arms (the instant one
+            // leaves the left arm down), so the instant-equip variable is turned off before the equips.
+            if (action.fullEquipAnim) {
+                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: InstantEquipAnim off (full equip animation)");
+                IntegratedMagic::MagicAction::SetSkipEquipVars(player, false);
             }
 
             for (auto& intent : action.spellsToEquip) {
                 IntegratedMagic::MagicAction::EquipSpellInHand(player, intent.spell, intent.hand, action.skipAnim);
+            }
+
+            // Spec 019: a two-spell slot draws with its left spell only; the right spell follows once drawn.
+            if (action.raiseHandsAfterEquip) {
+                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: DrawWeaponMagicHands(true) after the left equip");
+                player->DrawWeaponMagicHands(true);
             }
 
             if (action.shoutToEquip) {
@@ -563,6 +599,15 @@ namespace Application {
         MAGIC_DEBUG_LOG("[SpellSystem] OnCastStarted: hand={} spell={:#010x} type={}",
                         *hand == IntegratedMagic::Hand::Left ? "Left" : "Right", spell ? spell->GetFormID() : 0u,
                         static_cast<int>(type));
+
+#ifdef MAGIC_DEBUG_LOGGING
+        // Spec 019 (R5): the hands at the release, to trace a cast that leaves off the aim.
+        if (IntegratedMagic::MagicState::Get().IsActive()) {
+            MAGIC_DEBUG_LOG("[SpellSystem] Release hands: hand={} spell={:#010x} {}",
+                            *hand == IntegratedMagic::Hand::Left ? "L" : "R", spell ? spell->GetFormID() : 0u,
+                            IntegratedMagic::DescribeHandsForLog(RE::PlayerCharacter::GetSingleton()));
+        }
+#endif
 
         IntegratedMagic::MagicState::Get().OnCasterStartCast(*hand, spell, type);
 
