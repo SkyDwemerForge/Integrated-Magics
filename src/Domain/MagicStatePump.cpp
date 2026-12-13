@@ -9,7 +9,6 @@
 #include "Domain/State.h"
 #include "PCH.h"
 #include "Shared/Hand.h"
-#include "Shared/HandDiagnostics.h"
 #include "Shared/InventoryUtil.h"
 #include "Shared/SpellCooldownLimits.h"
 #include "Shared/SpellTypeDetector.h"
@@ -34,6 +33,31 @@ namespace IntegratedMagic {
         }
 
         bool IsCasterIdle(const RE::MagicCaster* c) { return c && c->state.get() == RE::MagicCaster::State::kNone; }
+
+        RE::MagicSystem::CastingSource SourceOf(Hand hand) {
+            return hand == Hand::Left ? RE::MagicSystem::CastingSource::kLeftHand
+                                      : RE::MagicSystem::CastingSource::kRightHand;
+        }
+
+        // The hand's caster state as an integer, -1 without a caster (traces and the R9 tests).
+        int CasterStateOf(RE::PlayerCharacter* player, Hand hand) {
+            const auto* c = player ? GetMagicCaster(player, SourceOf(hand)) : nullptr;
+            return c ? static_cast<int>(std::to_underlying(c->state.get())) : -1;
+        }
+
+        [[maybe_unused]] std::string_view StartWaitName(StartWait wait) {
+            switch (wait) {
+                case StartWait::Blocked:
+                    return "Blocked";
+                case StartWait::Paused:
+                    return "Paused";
+                case StartWait::Pressed:
+                default:
+                    return "Pressed";
+            }
+        }
+
+        [[maybe_unused]] const char* HandTag(Hand hand) { return hand == Hand::Left ? "L" : "R"; }
 
         [[maybe_unused]] const char* SpellTypeName(SpellType type) {
             using enum SpellType;
@@ -93,6 +117,9 @@ namespace IntegratedMagic {
         hm.autoCastPhase = AutoCastPhase::Casting;
         hm.waitingChargeComplete = true;
         hm.castingElapsedSecs = 0.f;
+        hm.startWait = StartWait::Pressed;
+        hm.startRetryFrame = 0;
+        hm.equipHold = false;
 
         MAGIC_DEBUG_LOG("[State] ConfirmAutoCastStarted: hand={}", IsLeft(hand) ? "Left" : "Right");
 
@@ -131,54 +158,24 @@ namespace IntegratedMagic {
         _aa.Held(hand) = true;
         _aa.Secs(hand) = 0.f;
         hm.autoCastPhase = AutoCastPhase::StartRequested;
-        hm.startRequestSecs = 0.f;
-        hm.startFailSecs = 0.f;
-        hm.equipAnimGraceSecs = 0.f;
-        hm.equipAnimGraceActive = false;
+        // Spec 020 (data-model §5): a new attempt starts Pressed with both safety limits at zero.
+        hm.startWait = StartWait::Pressed;
+        hm.startRefusedFrame = 0;
+        hm.equipHold = false;
+        hm.startRetryFrame = 0;
+        hm.restartReleaseFrame = 0;
+        hm.startQuietSecs = 0.f;
+        hm.startTotalSecs = 0.f;
+        hm.lastStartSignal.reset();
+        hm.actionAccepted = false;
         hm.chargeSkipped = false;
         hm.skipMagickaOwed = 0.f;
+        hm.releaseInterrupted = false;
+        hm.releaseRetried = false;
+        hm.staleFireExpected = false;
 
         MAGIC_DEBUG_LOG("[FLOW] RequestAutoAttackStart: hand={} ACCEPTED - aaHeld=true phase=StartRequested", handStr);
         return true;
-    }
-
-    AttackEnabledResult MagicState::NotifyAttackEnabled() {
-        if (!_session.active) return {};
-
-        AttackEnabledResult result;
-        using enum Hand;
-
-        MAGIC_DEBUG_LOG("[State] NotifyAttackEnabled: EnableBumper received left.phase={} right.phase={}",
-                        static_cast<int>(_left.autoCastPhase), static_cast<int>(_right.autoCastPhase));
-
-        constexpr float kMinRedispatchSecs = 0.1f;
-        auto tryRedispatch = [&](Hand hand, bool& dispatchFlag) {
-            auto& hm = ModeFor(hand);
-            if (hm.autoCastPhase != AutoCastPhase::StartRequested) return;
-            if (hm.pendingRestartNextFrame) return;
-            if (_aa.Held(hand)) {
-                hm.startRequestSecs = 0.f;
-                MAGIC_DEBUG_LOG("[State] NotifyAttackEnabled: hand={} attack held → keeping DOWN, resetting timer",
-                                IsLeft(hand) ? "Left" : "Right");
-                return;
-            }
-            if (hm.startRequestSecs < kMinRedispatchSecs) {
-                MAGIC_DEBUG_LOG("[State] NotifyAttackEnabled: hand={} skip re-dispatch (too soon secs={:.3f})",
-                                IsLeft(hand) ? "Left" : "Right", hm.startRequestSecs);
-                return;
-            }
-            _aa.Held(hand) = false;
-            _aa.Secs(hand) = 0.f;
-            hm.startRequestSecs = 0.f;
-            hm.pendingRestartNextFrame = true;
-            dispatchFlag = true;
-            MAGIC_DEBUG_LOG("[State] NotifyAttackEnabled: hand={} → UP (DOWN next frame)",
-                            IsLeft(hand) ? "Left" : "Right");
-        };
-
-        tryRedispatch(Left, result.dispatchLeft);
-        tryRedispatch(Right, result.dispatchRight);
-        return result;
     }
 
     StateExitResult MagicState::OnCastStop() {
@@ -334,66 +331,54 @@ namespace IntegratedMagic {
             return result;
         }
 
-        // Total time without a stable cast, including deferred-restart frames; restarts never reset it (spec 005, R7).
+        // Spec 020 (research R12): the two safety limits of a start. The total counts every pumped frame; the quiet
+        // time skips frames in which the game holds the player, an equip or draw animation plays, or the hand waits
+        // for a menu (Paused). Signals reset the quiet time (OnCastSignals); retries reset neither.
         if (IsPluginCast(hm) && hm.autoCastPhase == AutoCastPhase::StartRequested) {
             const float step = dt > 0.f ? dt : 0.f;
-            // Drawn activation: a spell equipped during the draw restarts the game's draw animation (~1.4 s with
-            // Skip Equip Animation OFF), and a left-hand cast cannot begin before it ends. That time does not count
-            // toward the retry bound, up to kMaxEquipAnimGraceSecs (spec 007, R11, Constitution III).
-            const bool equipAnim = !_session.wasHandsDown && hm.equipAnimGraceSecs < kMaxEquipAnimGraceSecs &&
-                                   IsEquipAnimationPlaying(GetPlayer());
-            if (equipAnim) {
-                if (!hm.equipAnimGraceActive) {
-                    hm.equipAnimGraceActive = true;
-                    MAGIC_DEBUG_LOG("[FLOW] EquipAnimGrace: hand={} equip animation playing -> retry bound paused",
-                                    IsLeft(hand) ? "L" : "R");
-                }
-                hm.equipAnimGraceSecs += step;
-            } else {
-                if (hm.equipAnimGraceActive) {
-                    hm.equipAnimGraceActive = false;
-                    MAGIC_DEBUG_LOG("[FLOW] EquipAnimGrace: hand={} retry bound resumes after {:.2f}s ({})",
-                                    IsLeft(hand) ? "L" : "R", hm.equipAnimGraceSecs,
-                                    hm.equipAnimGraceSecs >= kMaxEquipAnimGraceSecs ? "cap reached" : "animation done");
-                }
-                [[maybe_unused]] const float prev = hm.startFailSecs;
-                hm.startFailSecs += step;
+            hm.startTotalSecs += step;
+            const bool noCount = _frameFacts.heldByGame || _frameFacts.equipOrDraw || hm.startWait == StartWait::Paused;
+            if (!noCount) {
+                [[maybe_unused]] const float prev = hm.startQuietSecs;
+                hm.startQuietSecs += step;
 #ifdef MAGIC_DEBUG_LOGGING
-                if (prev < kMaxCastStartSecs && hm.startFailSecs >= kMaxCastStartSecs && PartnerCarriesDualCast(hand)) {
-                    MAGIC_DEBUG_LOG("[FLOW] PumpAutomatic: hand={} idle, partner carries the dual cast -> retry bound "
-                                    "skipped",
-                                    IsLeft(hand) ? "L" : "R");
+                if (prev < kMaxCastStartSecs && hm.startQuietSecs >= kMaxCastStartSecs &&
+                    PartnerCarriesDualCast(hand)) {
+                    MAGIC_DEBUG_LOG(
+                        "[FLOW] PumpAutomatic: hand={} idle, partner carries the dual cast -> safety limit "
+                        "skipped",
+                        HandTag(hand));
                 }
 #endif
             }
         }
 
-        if (hm.pendingRestartNextFrame) {
+        // The press of a retry, on a later frame than its release.
+        if (hm.pendingRestartNextFrame && _frameFacts.frame > hm.restartReleaseFrame) {
             if (_session.isDualCasting) {
                 auto* p = GetPlayer();
-                const auto s = IsLeft(hand) ? RE::MagicSystem::CastingSource::kLeftHand
-                                            : RE::MagicSystem::CastingSource::kRightHand;
-                const auto* c = p ? GetMagicCaster(p, s) : nullptr;
+                const auto* c = p ? GetMagicCaster(p, SourceOf(hand)) : nullptr;
                 if (c && std::to_underlying(c->state.get()) >= std::to_underlying(RE::MagicCaster::State::kUnk02)) {
                     hm.pendingRestartNextFrame = false;
-                    hm.startRequestSecs = 0.f;
                     hm.autoCastPhase = AutoCastPhase::Casting;
                     hm.waitingChargeComplete = true;
                     hm.castingElapsedSecs = 0.f;
                     hm.needsManualFireInKReady = true;
+                    hm.startWait = StartWait::Pressed;
+                    hm.startRetryFrame = 0;
                     MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} restart skipped — caster in kUnk02, confirming cast",
-                                    IsLeft(hand) ? "L" : "R");
+                                    HandTag(hand));
                     return result;
                 }
             }
             hm.pendingRestartNextFrame = false;
             _aa.Held(hand) = true;
             _aa.Secs(hand) = 0.f;
-            hm.startRequestSecs = 0.f;
             MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} deferred restart → DOWN", IsLeft(hand) ? "Left" : "Right");
-            result.startAttack = true;
+            result.retryAttack = true;
             return result;
         }
+        if (hm.pendingRestartNextFrame) return result;
 
         const bool isAutoOrHold = hm.autoActive || (hm.holdActive && hm.wantAutoAttack);
         if (!isAutoOrHold && !hm.holdFiredAndWaitingCastStop) {
@@ -434,61 +419,18 @@ namespace IntegratedMagic {
         }
 #endif
 
+        // Spec 020 (research R9): the start is confirmed once the hand's press or a held repeat ran the expected
+        // action, accepted, and the caster reached kUnk02 or later. The cast start notification confirms on its own
+        // (OnCasterStartCast).
         const bool castIsStable =
             std::to_underlying(castStateEnum) >= std::to_underlying(RE::MagicCaster::State::kUnk02);
-        if (hm.autoCastPhase == AutoCastPhase::StartRequested && castIsStable) {
-            MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} StartRequested → Casting (state={})", handStr, casterState);
+        if (hm.autoCastPhase == AutoCastPhase::StartRequested && castIsStable && hm.actionAccepted) {
+            MAGIC_DEBUG_LOG("[Trace] f={} start hand={} {} -> Casting why=confirm:caster state={}", _frameFacts.frame,
+                            HandTag(hand), StartWaitName(hm.startWait), casterState);
             ConfirmAutoCastStarted(hand);
         }
 
-        constexpr float kRedispatchInterval = 0.15f;
-        if (hm.autoCastPhase == AutoCastPhase::StartRequested) {
-            const float prev = hm.startRequestSecs;
-            hm.startRequestSecs += dt > 0.f ? dt : 0.f;
-            if (hm.startRequestSecs >= kRedispatchInterval &&
-                static_cast<int>(hm.startRequestSecs / kRedispatchInterval) >
-                    static_cast<int>(prev / kRedispatchInterval)) {
-                const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
-                const bool otherIsCharging =
-                    _session.isDualCasting && ModeFor(other).autoCastPhase > AutoCastPhase::StartRequested;
-                if (castIsStable) {
-                    if (_session.isDualCasting) {
-                        hm.startRequestSecs = 0.f;
-                        hm.autoCastPhase = AutoCastPhase::Casting;
-                        hm.waitingChargeComplete = true;
-                        hm.castingElapsedSecs = 0.f;
-                        hm.needsManualFireInKReady = true;
-                        MAGIC_DEBUG_LOG(
-                            "[FLOW] PumpCastPhase: hand={} timeout suppressed — caster in kUnk02, confirming cast",
-                            IsLeft(hand) ? "L" : "R");
-                    } else {
-                        hm.startRequestSecs = 0.f;
-                        MAGIC_DEBUG_LOG(
-                            "[FLOW] PumpCastPhase: hand={} timeout — kUnk02 single-hand, resetting timer",
-                            IsLeft(hand) ? "L" : "R");
-                    }
-                } else if (otherIsCharging) {
-                    hm.startRequestSecs = 0.f;
-                } else {
-                    MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} StartRequested for {:.2f}s → UP (DOWN next frame)",
-                                    IsLeft(hand) ? "L" : "R", hm.startRequestSecs);
-                    _aa.Held(hand) = false;
-                    _aa.Secs(hand) = 0.f;
-                    hm.pendingRestartNextFrame = true;
-                    result.releaseAttack = true;
-                }
-            }
-        }
-
-        if (hm.autoCastPhase == AutoCastPhase::Casting) {
-            hm.castingElapsedSecs += dt > 0.f ? dt : 0.f;
-            // A cast that lasts past the spurious window is real: the attempt succeeded (R7).
-            if (hm.castingElapsedSecs >= kSpuriousInterruptWindowSecs) {
-                hm.startFailSecs = 0.f;
-                hm.equipAnimGraceSecs = 0.f;
-                hm.equipAnimGraceActive = false;
-            }
-        }
+        if (hm.autoCastPhase == AutoCastPhase::Casting) hm.castingElapsedSecs += dt > 0.f ? dt : 0.f;
 
         if (hm.autoActive && hm.autoCastPhase == AutoCastPhase::Casting && hm.waitingChargeComplete) {
             const auto id = (_session.activeSlot >= 0) ? Slots::GetSlotSpell(_session.activeSlot, hand) : 0;
@@ -502,8 +444,9 @@ namespace IntegratedMagic {
                 // spell fires (OnSpellFired): draining it during the charge makes the game cancel the cast (R1, R2).
                 const bool eligible = skipCh && !hm.chargeSkipped && castStateEnum == RE::MagicCaster::State::kUnk02 &&
                                       spell->GetChargeTime() > 0.f && IsSkipChannelingType(DetectSpellType(spell));
-                if (eligible && _session.isDualCasting) {
-                    // Dual cast: PumpAutomatic forces both hands in the same frame, or neither (R11, FR-012).
+                if (eligible && (_session.isDualCasting || _session.pairedHands)) {
+                    // Dual cast, or the same spell in both hands without the perk (spec 020): PumpAutomatic forces
+                    // both hands in the same frame, or neither (R11, FR-012).
                     result.chargeSkipEligible = true;
                 } else if (eligible) {
                     hm.chargeSkipped = true;
@@ -569,6 +512,41 @@ namespace IntegratedMagic {
             (hm.autoCastPhase == AutoCastPhase::Casting || hm.autoCastPhase == AutoCastPhase::WaitingChargeRelease) &&
             casterState == 0;
         const bool holdModeEnded = hm.holdFiredAndWaitingCastStop && casterState == 0;
+
+        // Spec 020: the release was interrupted before the spell fired, and the caster is idle: the spell never left
+        // the hand. Seen in every same-spell two-hand slot without the dual-cast perk: the game's MagicForceEquip,
+        // about 0.1 s after the equip, interrupts the first hand's release when Skip Channeling made it that fast.
+        // Retry the attempt once instead of finishing the hand; the safety limits still apply. Not in dual cast, where
+        // both hands must restart together.
+        if (autoModeEnded && hm.autoCastPhase == AutoCastPhase::WaitingChargeRelease && hm.releaseInterrupted &&
+            !_session.isDualCasting) {
+            hm.releaseInterrupted = false;
+            if (!hm.releaseRetried) {
+                hm.releaseRetried = true;
+                hm.staleFireExpected = true;
+                hm.autoCastPhase = AutoCastPhase::StartRequested;
+                hm.waitingChargeComplete = false;
+                hm.chargeComplete = false;
+                hm.castingElapsedSecs = 0.f;
+                hm.chargeSkipped = false;
+                hm.skipMagickaOwed = 0.f;
+                hm.actionAccepted = false;
+                hm.startWait = StartWait::Pressed;
+                hm.startRefusedFrame = 0;
+                hm.equipHold = false;
+                hm.startRetryFrame = 0;
+                hm.restartReleaseFrame = _frameFacts.frame;
+                _aa.Held(hand) = false;
+                _aa.Secs(hand) = 0.f;
+                hm.pendingRestartNextFrame = true;
+                MAGIC_DEBUG_LOG(
+                    "[FLOW] PumpCastPhase: hand={} release lost (interrupted before the fire) -> retry (DOWN next "
+                    "frame)",
+                    handStr);
+                return result;
+            }
+            MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} release lost again -> finish (retry already used)", handStr);
+        }
 
         if (autoModeEnded || holdModeEnded) {
             MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} cast ended (state=0 phase={} holdFired={})", handStr,
@@ -654,12 +632,207 @@ namespace IntegratedMagic {
         return result;
     }
 
+    std::optional<StateExitResult> MagicState::OnAttackOutcomes(std::span<const AttackOutcome> outcomes) {
+        for (const auto& o : outcomes) {
+            if (!_session.active) break;
+            if (o.phase == AttackPhase::Release) continue;
+            auto& hm = ModeFor(o.hand);
+            if (!IsPluginCast(hm)) continue;
+
+            if (o.delivery == DeliveryClass::NotDeliveredPermanent) {
+                MAGIC_DEBUG_LOG("[Trace] f={} start not-delivered hand={} reason={} -> ForceExit", o.frame,
+                                HandTag(o.hand), ReasonName(o.reason));
+                return ForceExit();
+            }
+
+            const bool starting = hm.autoCastPhase == AutoCastPhase::StartRequested && !hm.pendingRestartNextFrame;
+
+            // Spec 020 (research R10): a menu or the pause kept the input from the game; MenuClosed retries it.
+            if (o.delivery == DeliveryClass::NotDeliveredPaused) {
+                if (starting && hm.startWait != StartWait::Paused) {
+                    MAGIC_DEBUG_LOG("[Trace] f={} start hand={} {} -> Paused why=not-delivered:{}", o.frame,
+                                    HandTag(o.hand), StartWaitName(hm.startWait), ReasonName(o.reason));
+                    hm.startWait = StartWait::Paused;
+                    hm.startRetryFrame = 0;
+                }
+                continue;
+            }
+
+            if (o.action == OutcomeAction::Accepted && o.expectedAction) {
+                if (!hm.actionAccepted) {
+                    MAGIC_DEBUG_LOG("[State] OnAttackOutcomes: hand={} cmd={} expected action accepted ({})",
+                                    HandTag(o.hand), o.commandId,
+                                    o.phase == AttackPhase::Press ? "press" : "held repeat");
+                }
+                hm.actionAccepted = true;
+                // A held repeat started the cast while the hand waited: no retry (held repeats first, R10).
+                if (starting && hm.startWait != StartWait::Pressed) {
+                    MAGIC_DEBUG_LOG("[Trace] f={} start hand={} {} -> Pressed why=accepted cmd={}", o.frame,
+                                    HandTag(o.hand), StartWaitName(hm.startWait), o.commandId);
+                    hm.startWait = StartWait::Pressed;
+                    hm.startRetryFrame = 0;
+                    hm.equipHold = false;
+                }
+                continue;
+            }
+
+            // A refused action, or none and no caster progress: the game cannot start the cast now. Once the attempt's
+            // action was accepted, a refused repeat only means the game is busy with that cast.
+            if (!starting || hm.startWait != StartWait::Pressed || hm.actionAccepted) continue;
+            const bool refused = o.action == OutcomeAction::Refused;
+            if (!refused) {
+                if (o.action != OutcomeAction::None) continue;
+                if (CasterStateOf(GetPlayer(), o.hand) >= static_cast<int>(RE::MagicCaster::State::kUnk02)) continue;
+            }
+            BlockStart(o.hand, o.frame, _frameFacts.gameEquip, refused ? "refused" : "action-none");
+        }
+        return std::nullopt;
+    }
+
+    void MagicState::BlockStart(Hand hand, std::uint64_t frame, bool equipHold, [[maybe_unused]] std::string_view why) {
+        auto& hm = ModeFor(hand);
+        MAGIC_DEBUG_LOG("[Trace] f={} start hand={} {} -> Blocked why={} equip-hold={} caster={}", frame, HandTag(hand),
+                        StartWaitName(hm.startWait), why, equipHold ? 1 : 0, CasterStateOf(GetPlayer(), hand));
+        hm.startWait = StartWait::Blocked;
+        hm.startRefusedFrame = frame;
+        hm.equipHold = equipHold;
+        hm.startRetryFrame = 0;
+    }
+
+    void MagicState::RetryStart(Hand hand, bool& release) {
+        auto& hm = ModeFor(hand);
+        hm.startWait = StartWait::Pressed;
+        hm.startRefusedFrame = 0;
+        hm.equipHold = false;
+        hm.startRetryFrame = 0;
+        hm.actionAccepted = false;
+        hm.restartReleaseFrame = _frameFacts.frame;
+        hm.pendingRestartNextFrame = true;
+        if (_aa.Held(hand)) {
+            _aa.Held(hand) = false;
+            _aa.Secs(hand) = 0.f;
+            release = true;
+        }
+    }
+
+    CastSignalResult MagicState::OnCastSignals(std::span<const CastSignal> signals, std::uint64_t frame,
+                                               bool heldByGame, bool equipOrDraw, bool gameEquip) {
+        _frameFacts = {frame, heldByGame, equipOrDraw, gameEquip};
+
+        CastSignalResult result;
+        if (!_session.active) return result;
+
+        bool menuClosed = false;
+        std::array<bool, 2> interrupted{};
+        for (const auto& sig : signals) {
+            menuClosed = menuClosed || sig.kind == CastSignalKind::MenuClosed;
+            if (sig.kind == CastSignalKind::Interrupt && sig.hand) interrupted[IsLeft(*sig.hand) ? 0 : 1] = true;
+        }
+
+        const auto isStarting = [&](Hand h) {
+            const auto& hm = ModeFor(h);
+            return IsPluginCast(hm) && hm.autoCastPhase == AutoCastPhase::StartRequested && !hm.pendingRestartNextFrame;
+        };
+
+        // Dual cast (Constitution IV, G9): a hand is not retried while its partner's start already runs (its action
+        // was accepted, or it is past StartRequested). With the dual-cast perk the game casts through one caster, and
+        // the other hand never starts by design (spec 014, 015).
+        const auto partnerBusy = [&](Hand h) {
+            if (!_session.isDualCasting) return false;
+            const Hand other = IsLeft(h) ? Hand::Right : Hand::Left;
+            const auto& p = ModeFor(other);
+            if (p.finished) return false;
+            if (p.autoCastPhase > AutoCastPhase::StartRequested) return true;
+            return p.autoCastPhase == AutoCastPhase::StartRequested && p.startWait == StartWait::Pressed &&
+                   p.actionAccepted;
+        };
+
+        std::array<std::optional<CastSignalKind>, 2> retryWhy{};
+        for (const Hand h : {Hand::Left, Hand::Right}) {
+            if (!isStarting(h)) continue;
+            auto& hm = ModeFor(h);
+            const int i = IsLeft(h) ? 0 : 1;
+
+            if (!signals.empty()) {
+                hm.startQuietSecs = 0.f;
+                hm.lastStartSignal = signals.back().kind;
+            }
+
+            if (interrupted[i] && hm.startWait == StartWait::Pressed) BlockStart(h, frame, gameEquip, "interrupt");
+
+            if (hm.startWait == StartWait::Paused) {
+                if (menuClosed) retryWhy[i] = CastSignalKind::MenuClosed;
+                continue;
+            }
+            if (hm.startWait != StartWait::Blocked) continue;
+
+            if (hm.startRetryFrame != 0 && frame >= hm.startRetryFrame) {
+                if (partnerBusy(h)) {
+                    hm.startRetryFrame = 0;
+                } else {
+                    retryWhy[i] = hm.lastStartSignal.value_or(CastSignalKind::ClipEnd);
+                }
+                continue;
+            }
+
+            // The first signal after the refusal frees the retry from the next frame on, so a held repeat can start the
+            // cast first. A refusal during the game's own equip waits for the end of that equip.
+            if (hm.startRetryFrame == 0 && frame > hm.startRefusedFrame && !partnerBusy(h)) {
+                const CastSignal* freeing = nullptr;
+                for (const auto& sig : signals) {
+                    if (!hm.equipHold || sig.equip) {
+                        freeing = &sig;
+                        break;
+                    }
+                }
+                if (freeing) {
+                    hm.startRetryFrame = frame + 1;
+                    hm.lastStartSignal = freeing->kind;
+                    MAGIC_DEBUG_LOG("[Trace] f={} start hand={} retry freed signal={} equip-hold={} -> retry at f={}",
+                                    frame, HandTag(h), ToString(freeing->kind), hm.equipHold ? 1 : 0,
+                                    hm.startRetryFrame);
+                }
+            }
+        }
+
+        for (const Hand h : {Hand::Left, Hand::Right}) {
+            const int i = IsLeft(h) ? 0 : 1;
+            if (!retryWhy[i]) continue;
+            RetryStart(h, IsLeft(h) ? result.releaseLeft : result.releaseRight);
+
+            // Dual cast: the partner goes UP in the same frame and DOWN with this hand (Constitution IV).
+            bool dual = false;
+            const Hand other = IsLeft(h) ? Hand::Right : Hand::Left;
+            if (_session.isDualCasting && !retryWhy[IsLeft(other) ? 0 : 1] && isStarting(other) && _aa.Held(other)) {
+                RetryStart(other, IsLeft(other) ? result.releaseLeft : result.releaseRight);
+                dual = true;
+            }
+            MAGIC_DEBUG_LOG("[Trace] f={} start retry hand={} signal={} dual={}", frame, HandTag(h),
+                            ToString(*retryWhy[i]), dual ? 1 : 0);
+        }
+        return result;
+    }
+
     SpellFiredResult MagicState::OnSpellFired(Hand hand) {
         SpellFiredResult result{};
 
         if (!_session.active) return result;
 
         auto& hm = ModeFor(hand);
+
+        // Spec 020: after a lost release the game may still send that release's fire event, a few frames late. While
+        // the retry is starting or charging it must not finish the hand or drain the owed magicka (draining during a
+        // charge cancels it). The caster state cannot tell: a real fire event also arrives with the caster back in
+        // kNone. So the hand's phase decides: once the retry has released (WaitingChargeRelease), the event counts.
+        // The same holds before the retry, while the lost release is only marked (releaseInterrupted).
+        if (hm.releaseInterrupted ||
+            (hm.staleFireExpected && hm.autoCastPhase != AutoCastPhase::WaitingChargeRelease)) {
+            hm.staleFireExpected = false;
+            MAGIC_DEBUG_LOG("[State] OnSpellFired: hand={} late fire event of the lost release -> ignored (phase={})",
+                            IsLeft(hand) ? "Left" : "Right", static_cast<int>(hm.autoCastPhase));
+            return result;
+        }
+        hm.staleFireExpected = false;
 
         if (hm.chargeSkipped ||
             (_session.isDualCasting && ModeFor(IsLeft(hand) ? Hand::Right : Hand::Left).chargeSkipped)) {
@@ -689,43 +862,7 @@ namespace IntegratedMagic {
             hm.waitingChargeComplete = false;
             hm.autoCastPhase = AutoCastPhase::Done;
 
-            // Spell cooldowns (spec 012, R4): the hand rule waited for this fire so the skipped charge's cost was taken
-            // into magickaToDrain above. With a cooldown running for the hand's spell, end the hand now.
-            const auto* sessionSpell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
-            const bool cooldownRunning = Config::MagicConfigAdapter::Get().SpellCooldownsEnabled() && sessionSpell &&
-                                         SpellCooldowns::Get().Get(sessionSpell->GetFormID());
-            // Spec 017: a bound weapon keeps its hand; its summoned weapon stays while the cooldown runs.
-            if (cooldownRunning && DetectSpellType(sessionSpell) == SpellType::Bound) {
-                MAGIC_DEBUG_LOG(
-                    "[Cooldown] hand={} mode=Press spell={:#010x} bound weapon -> hand rule skipped (after fire)",
-                    IsLeft(hand) ? "L" : "R", sessionSpell->GetFormID());
-            } else if (cooldownRunning) {
-                const bool dual = _session.isDualCasting;
-                if (dual) {
-                    using enum IntegratedMagic::Hand;
-                    if (const float f = FinishHand(Left); f != -1.f)
-                        result.leftAttack = SpellFiredResult::StopHandDispatchIntent{Left, f};
-                    if (const float f = FinishHand(Right); f != -1.f)
-                        result.rightAttack = SpellFiredResult::StopHandDispatchIntent{Right, f};
-                    _session.isDualCasting = false;
-                    result.finalizeLeft = true;
-                    result.finalizeRight = true;
-                } else {
-                    if (const float f = FinishHand(hand); f != -1.f) {
-                        if (IsLeft(hand))
-                            result.leftAttack = SpellFiredResult::StopHandDispatchIntent{hand, f};
-                        else
-                            result.rightAttack = SpellFiredResult::StopHandDispatchIntent{hand, f};
-                    }
-                    if (IsLeft(hand))
-                        result.finalizeLeft = true;
-                    else
-                        result.finalizeRight = true;
-                }
-                MAGIC_DEBUG_LOG(
-                    "[Cooldown] hand={} mode=Press released with cooldown -> finish + finalize{} (after fire)",
-                    IsLeft(hand) ? "L" : "R", dual ? " (dual)" : "");
-            }
+            // Spec 020: the hand stays after the fire, with or without a cooldown running; the second press ends it.
             return result;
         }
 
@@ -812,11 +949,11 @@ namespace IntegratedMagic {
                 else
                     result.startRightAttack = true;
             }
-            if (src.releaseAttack) {
+            if (src.retryAttack) {
                 if (IsLeft(hand))
-                    result.releaseLeftAttack = true;
+                    result.retryLeftAttack = true;
                 else
-                    result.releaseRightAttack = true;
+                    result.retryRightAttack = true;
             }
             if (src.forceChargeComplete) {
                 if (IsLeft(hand))
@@ -945,19 +1082,29 @@ namespace IntegratedMagic {
             }
         }
 
-        // Retry bound (spec 005, Q2, R7): a plugin-cast hand with no stable cast after kMaxCastStartSecs ends the
-        // session through the same exit as the safety timeout. ForceExit ends both hands in dual cast. A hand left idle
-        // because its partner carries the dual cast (dual-cast perk, spec 014) is not a failed start: a concentration
-        // dual cast outlives the bound and was ended by it (spec 015, clarification of 2026-12-07).
+        // Safety limits (spec 020, research R12; they replace the spec 005 retry bound and the spec 007 equip pause): a
+        // plugin-cast hand whose start is not confirmed after kMaxCastStartSecs of quiet time or kMaxCastStartTotalSecs
+        // in all ends the session through the same exit as the safety timeout. ForceExit ends both hands in dual cast.
+        // A hand left idle because its partner carries the dual cast (dual-cast perk, spec 014) is not a failed start
+        // (spec 015, clarification of 2026-12-07).
         for (const Hand h : {Left, Right}) {
             const auto& hm = ModeFor(h);
-            if (_session.active && IsPluginCast(hm) && hm.autoCastPhase == AutoCastPhase::StartRequested &&
-                hm.startFailSecs >= kMaxCastStartSecs && !PartnerCarriesDualCast(h)) {
-                MAGIC_DEBUG_LOG("[FLOW] PumpAutomatic: hand={} cast did not start in {:.2f}s -> ForceExit",
-                                IsLeft(h) ? "L" : "R", hm.startFailSecs);
-                mergeForceExit(ForceExit());
-                return result;
-            }
+            if (!_session.active || !IsPluginCast(hm) || hm.autoCastPhase != AutoCastPhase::StartRequested) continue;
+            const bool quiet = hm.startQuietSecs >= kMaxCastStartSecs;
+            const bool total = hm.startTotalSecs >= kMaxCastStartTotalSecs;
+            if ((!quiet && !total) || PartnerCarriesDualCast(h)) continue;
+#ifdef MAGIC_DEBUG_LOGGING
+            auto* player = GetPlayer();
+            const int ws = player ? static_cast<int>(std::to_underlying(player->AsActorState()->GetWeaponState())) : -1;
+            MAGIC_DEBUG_LOG(
+                "[Trace] f={} start safety-limit hand={} limit={} quiet={:.2f} total={:.2f} last={} wait={} caster={} "
+                "ws={}",
+                _frameFacts.frame, HandTag(h), quiet ? "quiet" : "total", hm.startQuietSecs, hm.startTotalSecs,
+                hm.lastStartSignal ? ToString(*hm.lastStartSignal) : std::string_view{"-"}, StartWaitName(hm.startWait),
+                CasterStateOf(player, h), ws);
+#endif
+            mergeForceExit(ForceExit());
+            return result;
         }
 
         const auto leftPhase = PumpCastPhase(Left, dt);
@@ -1033,22 +1180,33 @@ namespace IntegratedMagic {
             }
         }
 
-        if (_session.isDualCasting) {
-            auto syncForRestart = [&](bool thisReleasing, bool& otherReleasing, Hand other) {
-                if (!thisReleasing || otherReleasing) return;
-                auto& otherHm = ModeFor(other);
-                if (otherHm.finished || otherHm.autoCastPhase != AutoCastPhase::StartRequested) return;
-                if (!_aa.Held(other) || otherHm.pendingRestartNextFrame) return;
-                _aa.Held(other) = false;
-                _aa.Secs(other) = 0.f;
-                otherHm.startRequestSecs = 0.f;
-                otherHm.pendingRestartNextFrame = true;
-                otherReleasing = true;
-                MAGIC_DEBUG_LOG("[FLOW] PumpAutomatic: dual-cast sync → {} restarting, syncing {} UP (DOWN next frame)",
-                                IsLeft(other) ? "Right" : "Left", IsLeft(other) ? "Left" : "Right");
-            };
-            syncForRestart(result.releaseLeftAttack, result.releaseRightAttack, Right);
-            syncForRestart(result.releaseRightAttack, result.releaseLeftAttack, Left);
+        // Spec 020: the same spell in both hands without the dual-cast perk. The two casts are separate, but forced
+        // apart the first hand fires alone, and the game's MagicForceEquip (after the two-hand equip) or
+        // MagicWeap_ForceEquip (after the first bound weapon summon) kills the other hand's release. So both charges
+        // are forced in the same frame, or neither: a hand charging alone charges normally. Each hand owes the skipped
+        // part of its own cost and pays it when its own spell fires.
+        if (_session.pairedHands && !_left.chargeSkipped && !_right.chargeSkipped && leftPhase.chargeSkipEligible &&
+            rightPhase.chargeSkipEligible) {
+            if (auto* player = GetPlayer()) {
+                const auto* cL = GetMagicCaster(player, RE::MagicSystem::CastingSource::kLeftHand);
+                const auto* cR = GetMagicCaster(player, RE::MagicSystem::CastingSource::kRightHand);
+                const auto id = (_session.activeSlot >= 0) ? Slots::GetSlotSpell(_session.activeSlot, Left) : 0;
+                const auto* sp = id ? RE::TESForm::LookupByID<RE::SpellItem>(id) : nullptr;
+                if (sp) {
+                    const float cost = GetSpellMagickaCost(player, sp);
+                    _left.chargeSkipped = true;
+                    _right.chargeSkipped = true;
+                    _left.skipMagickaOwed = SkippedChargeCost(cL, sp->GetChargeTime(), cost);
+                    _right.skipMagickaOwed = SkippedChargeCost(cR, sp->GetChargeTime(), cost);
+                    result.forceChargeLeft = true;
+                    result.forceChargeRight = true;
+                    MAGIC_DEBUG_LOG(
+                        "[FLOW] SkipChanneling: applied paired L+R spell={:#010x} '{}' castingTimerL={:.3f} "
+                        "castingTimerR={:.3f} cost={:.1f} owedL={:.1f} owedR={:.1f} magicka={:.1f}",
+                        id, sp->GetName(), cL ? cL->castingTimer : -1.f, cR ? cR->castingTimer : -1.f, cost,
+                        _left.skipMagickaOwed, _right.skipMagickaOwed, GetPlayerMagicka(player));
+                }
+            }
         }
 
         mergeExit(PumpSpellFireFinalize(dt));
@@ -1177,7 +1335,11 @@ namespace IntegratedMagic {
                         IsLeft(hand) ? "Left" : "Right", static_cast<int>(hm.autoCastPhase), static_cast<int>(type),
                         spell ? spell->GetFormID() : 0u);
 
+        // Spec 020 (research R9): the cast start of the slot's spell confirms the start, with or without the action
+        // (a concentration cast starts before its held repeat's action is linked).
         if (hm.autoCastPhase == AutoCastPhase::StartRequested) {
+            MAGIC_DEBUG_LOG("[Trace] f={} start hand={} {} -> Casting why=confirm:startcast", _frameFacts.frame,
+                            HandTag(hand), StartWaitName(hm.startWait));
             ConfirmAutoCastStarted(hand);
         }
     }
@@ -1199,15 +1361,51 @@ namespace IntegratedMagic {
         if (!(hm.autoActive || (hm.holdActive && hm.wantAutoAttack))) return result;
         if (hm.finished) return result;
 
+        // Spec 020: an interruption after the release was sent and before the spell fired. Nothing to send now;
+        // PumpCastPhase retries the attempt once the caster is idle without a fire.
+        if (hm.autoCastPhase == AutoCastPhase::WaitingChargeRelease && hm.autoActive) {
+            if (!hm.releaseInterrupted) {
+                hm.releaseInterrupted = true;
+                MAGIC_DEBUG_LOG(
+                    "[State] OnCasterInterrupt: hand={} release interrupted before the fire depleteEnergy={} -> retry "
+                    "once the caster is idle",
+                    IsLeft(hand) ? "Left" : "Right", depleteEnergy);
+            }
+            return result;
+        }
+
         if (hm.autoCastPhase != AutoCastPhase::StartRequested && hm.autoCastPhase != AutoCastPhase::Casting)
             return result;
 
-        MAGIC_DEBUG_LOG("[State] OnCasterInterrupt: hand={} phase={} depleteEnergy={} castingSecs={:.3f}",
-                        IsLeft(hand) ? "Left" : "Right", static_cast<int>(hm.autoCastPhase), depleteEnergy,
-                        hm.castingElapsedSecs);
+        MAGIC_DEBUG_LOG(
+            "[State] OnCasterInterrupt: hand={} phase={} wait={} depleteEnergy={} castingSecs={:.3f} "
+            "gameEquip={}",
+            IsLeft(hand) ? "Left" : "Right", static_cast<int>(hm.autoCastPhase), StartWaitName(hm.startWait),
+            depleteEnergy, hm.castingElapsedSecs, _frameFacts.gameEquip);
 
-        // Skip Channeling forced this charge: an interruption now is a real failure, never "spurious".
-        // Retrying would repeat it (the restart loop), so finish the hand(s) and let the finalize path restore (R3).
+        // Spec 020 (research R10): before the confirmation, the Interrupt signal blocks the start (OnCastSignals) and
+        // a later signal retries it. Nothing to send here.
+        if (hm.autoCastPhase == AutoCastPhase::StartRequested) return result;
+
+        // Spec 020 (research R9, Q0.6): the game's own equip (MagicForceEquip about 0.1 s after a two-hand equip) kills
+        // a cast it just let start. That is not an interruption of a confirmed cast: the hand goes back to Blocked
+        // until the equip ends, even after Skip Channeling forced the charge (its cost is paid only after a fire).
+        if (_frameFacts.gameEquip) {
+            hm.autoCastPhase = AutoCastPhase::StartRequested;
+            hm.waitingChargeComplete = false;
+            hm.chargeComplete = false;
+            hm.castingElapsedSecs = 0.f;
+            hm.chargeSkipped = false;
+            hm.skipMagickaOwed = 0.f;
+            hm.actionAccepted = false;
+            hm.needsManualFireInKReady = false;
+            hm.pendingRestartNextFrame = false;
+            BlockStart(hand, _frameFacts.frame, true, "interrupt:game-equip");
+            return result;
+        }
+
+        // Skip Channeling forced this charge: an interruption now is a real failure. Retrying would repeat it (the
+        // restart loop), so finish the hand(s) and let the finalize path restore (R3).
         if (hm.chargeSkipped) {
             MAGIC_DEBUG_LOG("[FLOW] SkipChanneling: interrupted after skip hand={} magicka={:.1f} -> finish (no retry)",
                             IsLeft(hand) ? "L" : "R", GetPlayerMagicka(GetPlayer()));
@@ -1219,66 +1417,8 @@ namespace IntegratedMagic {
             return result;
         }
 
-        if (hm.autoCastPhase == AutoCastPhase::StartRequested) {
-            _aa.Held(hand) = false;
-            _aa.Secs(hand) = 0.f;
-            hm.pendingRestartNextFrame = true;
-            MAGIC_DEBUG_LOG("[State] OnCasterInterrupt: hand={} pre-cast spurious → UP (DOWN next frame)",
-                            IsLeft(hand) ? "Left" : "Right");
-            if (IsLeft(hand))
-                result.releaseLeft = true;
-            else
-                result.releaseRight = true;
-
-            if (_session.isDualCasting) {
-                const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
-                auto& otherHm = ModeFor(other);
-                if (!otherHm.finished && otherHm.autoCastPhase == AutoCastPhase::StartRequested &&
-                    _aa.Held(other) && !otherHm.pendingRestartNextFrame) {
-                    _aa.Held(other) = false;
-                    _aa.Secs(other) = 0.f;
-                    otherHm.startRequestSecs = 0.f;
-                    otherHm.pendingRestartNextFrame = true;
-                    MAGIC_DEBUG_LOG("[State] OnCasterInterrupt: dual-cast sync → also releasing {} UP (DOWN next frame)",
-                                    IsLeft(other) ? "Left" : "Right");
-                    if (IsLeft(other))
-                        result.releaseLeft = true;
-                    else
-                        result.releaseRight = true;
-                }
-            }
-
-            return result;
-        }
-
-        const bool isSpurious = (hm.castingElapsedSecs < kSpuriousInterruptWindowSecs);
-
-        if (isSpurious) {
-            if (hm.needsManualFireInKReady) {
-                MAGIC_DEBUG_LOG("[State] OnCasterInterrupt: hand={} needsManualFire spurious → ignored",
-                                IsLeft(hand) ? "Left" : "Right");
-                return result;
-            }
-            hm.autoCastPhase = AutoCastPhase::StartRequested;
-            hm.waitingChargeComplete = false;
-            hm.chargeComplete = false;
-            hm.castingElapsedSecs = 0.f;
-            hm.chargeSkipped = false;
-            hm.skipMagickaOwed = 0.f;
-            _aa.Held(hand) = false;
-            _aa.Secs(hand) = 0.f;
-            hm.pendingRestartNextFrame = true;
-            MAGIC_DEBUG_LOG("[State] OnCasterInterrupt: hand={} post-cast spurious → UP (DOWN next frame)",
-                            IsLeft(hand) ? "Left" : "Right");
-            if (IsLeft(hand))
-                result.releaseLeft = true;
-            else
-                result.releaseRight = true;
-            return result;
-        }
-
-        // A real interruption: finish the hand (and its dual-cast partner) and schedule the finalize, so the session
-        // ends once nothing is left instead of staying active until the timeout or the release (spec 005, R12).
+        // A real interruption of a confirmed cast (FR-017: never retried): finish the hand (and its dual-cast partner)
+        // and schedule the finalize, so the session ends once nothing is left (spec 005, R12).
         MAGIC_DEBUG_LOG("[State] OnCasterInterrupt: hand={} real interrupt -> finish + finalize session",
                         IsLeft(hand) ? "Left" : "Right");
         FinishAndFinalize(hand, result);
@@ -1368,60 +1508,12 @@ namespace IntegratedMagic {
         }
     }
 
-    StateExitResult MagicState::OnSpellReleased(Hand hand, std::uint32_t spellID, int slot) {
-        // The slot cooldown (spec 015) does not depend on the released spell's own cooldown; the spec 012 hand rule
-        // below is unchanged (research R8).
+    void MagicState::OnSpellReleased(std::uint32_t spellID, int slot) {
+        // The slot cooldown (spec 015) does not depend on the released spell's own cooldown (research R8). Spec 020: a
+        // cooldown never ends the hand. Press waits for its second press and Hold for the hotkey release; Automatic
+        // and Hold with auto-attack end after the cast by themselves, and a bound weapon stays (spec 017).
         StartSlotCooldown(slot);
-        if (!StartSpellCooldown(spellID, slot)) return {};
-        return ApplyCooldownHandRule(hand, spellID, slot);
-    }
-
-    StateExitResult MagicState::ApplyCooldownHandRule(Hand hand, std::uint32_t spellID, int slot) {
-        StateExitResult result{};
-        if (!_session.active || _session.activeSlot != slot) return result;
-
-        auto& hm = ModeFor(hand);
-        const auto* sessionSpell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
-        if (SpellIDOf(sessionSpell) != spellID || hm.finished) return result;
-
-        // Automatic and Hold with auto-attack already end after this cast (OnSpellFired / OnCastStop / CastStop).
-        if (hm.mode == ActivationMode::Automatic || (hm.mode == ActivationMode::Hold && hm.wantAutoAttack))
-            return result;
-
-        // Spec 017: a bound weapon spell is released at the summon. Ending the hand would restore the previous gear and
-        // dismiss the weapon, so the hand stays and the cooldown runs while the weapon is in hand.
-        if (DetectSpellType(sessionSpell) == SpellType::Bound) {
-            MAGIC_DEBUG_LOG(
-                "[Cooldown] hand={} mode={} spell={:#010x} bound weapon -> hand rule skipped (weapon stays)",
-                IsLeft(hand) ? "L" : "R", hm.mode == ActivationMode::Press ? "Press" : "Hold", spellID);
-            return result;
-        }
-
-        // Skip Channeling: finishing now would zero the cost the skipped charge still owes before OnSpellFired drains
-        // it. OnSpellFired applies the rule after the drain (R4).
-        const Hand other = IsLeft(hand) ? Hand::Right : Hand::Left;
-        const bool owed =
-            (hm.chargeSkipped && hm.skipMagickaOwed > 0.f) ||
-            (_session.isDualCasting && ModeFor(other).chargeSkipped && ModeFor(other).skipMagickaOwed > 0.f);
-        if (owed) {
-            MAGIC_DEBUG_LOG("[Cooldown] hand={} charge skipped -> hand rule after the fire", IsLeft(hand) ? "L" : "R");
-            return result;
-        }
-
-        const bool dual = _session.isDualCasting;
-        CastInterruptResult cr{};
-        FinishAndFinalize(hand, cr);
-        if (dual) {
-            if (!ModeFor(other).finished) FinishAndFinalize(other, cr);
-            _session.isDualCasting = false;
-        }
-        if (cr.finishedLeft != -1.f) result.leftAttack = StopDispatchIntent{cr.finishedLeft};
-        if (cr.finishedRight != -1.f) result.rightAttack = StopDispatchIntent{cr.finishedRight};
-
-        MAGIC_DEBUG_LOG("[Cooldown] hand={} mode={} released with cooldown -> finish + finalize{}",
-                        IsLeft(hand) ? "L" : "R", hm.mode == ActivationMode::Press ? "Press" : "Hold",
-                        dual ? " (dual)" : "");
-        return result;
+        StartSpellCooldown(spellID, slot);
     }
 
     bool MagicState::IsBoundWeaponHeld() const {
@@ -1476,7 +1568,7 @@ namespace IntegratedMagic {
         if (finish[0]) FinishAndFinalize(Hand::Left, cr);
         if (finish[1]) FinishAndFinalize(Hand::Right, cr);
         if (_session.isDualCasting) {
-            // Both hands end together in dual cast, as the cooldown hand rule does.
+            // Both hands end together in dual cast.
             if (!_left.finished) FinishAndFinalize(Hand::Left, cr);
             if (!_right.finished) FinishAndFinalize(Hand::Right, cr);
             _session.isDualCasting = false;
@@ -1561,12 +1653,12 @@ namespace IntegratedMagic {
         return id;
     }
 
-    StateExitResult MagicState::OnCooldownStreamEnded(Hand hand) {
+    void MagicState::OnCooldownStreamEnded(Hand hand) {
         auto& hm = ModeFor(hand);
         const std::uint32_t id = std::exchange(hm.cooldownStreamID, 0u);
         const int slot = std::exchange(hm.cooldownStreamSlot, -1);
-        if (id == 0) return {};
-        return OnSpellReleased(hand, id, slot);
+        if (id == 0) return;
+        OnSpellReleased(id, slot);
     }
 
     void MagicState::FlushCooldownStream(Hand hand) {

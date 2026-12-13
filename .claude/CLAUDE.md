@@ -45,6 +45,11 @@ All hooks are installed once by `IntegratedMagic::Hooks::Install_Hooks()` during
 | `MagicCasterStartCastHook` | vtable | 0 | `VTABLE_ActorMagicCaster[0]`, slot 6 |
 | `WndProcHook` | window procedure | 0 | `SetWindowLongPtr` on the game window |
 | `MenuInputShieldHook` | call (5-byte) | 14 | Same site as `PollInputDevicesHook`. Installed on the first hotkey capture, after the hooks other plugins install there at load (SKSE Menu Framework, Input Manager), so it is the outermost thunk (spec 009) |
+| `EngineObservers` action detour | detour | 0 | `RELOCATION_ID(40551, 41557)`, the function that runs an action of an actor (accepted / refused) (spec 020) |
+| `EngineObservers` graph notify | vtable | 0 | `VTABLE_PlayerCharacter[3]` (`IAnimationGraphManagerHolder`), slot 1 (`NotifyAnimationGraph`) (spec 020) |
+| `EngineObservers` clips | vtable | 0 | `VTABLE_hkbClipGenerator[0]`, slots 4 (`Activate`) and 7 (`Deactivate`) (spec 020) |
+
+The three `EngineObservers` hooks install together and log one line, `[Hooks] EngineObservers installed action=<0|1> graph=<0|1> clip=<0|1>`. The bow mod (Integrated-bow-like-Zelda-BOTW) and SkipEquipAnimation patch the same detour target and vtable slots, so every thunk calls the previous function with the same arguments and returns its result (contract G4). The bow mod installs at `kDataLoaded`, after this plugin's `SKSEPluginLoad`, so its thunks are the outer ones whatever the DLL order.
 
 ### Hook space (trampoline) policy
 
@@ -69,7 +74,7 @@ Call-site hooks (`Hook::stl::write_call` / `write_jmp` in `extern/Detours/HookUt
 
 `PlayerAnimGraphHook` patches the player's `BSTEventSink<BSAnimationGraphEvent>::ProcessEvent` (`RE::VTABLE_PlayerCharacter[2]`, slot 1). After calling the original handler, its thunk calls `AnimListener::HandleAnimEvent` (`include/Adapters/Inbound/AnimEventAdapter.h`), which forwards the event tag to `Application::SpellSystemController::NotifyAnimEvent`.
 
-`AnimEventAdapter` is a stateless free function and needs **no instance and no `AddEventSink` registration**. Registering it as an event sink as well would deliver every animation event twice.
+`AnimEventAdapter` is a stateless free function and needs **no instance and no `AddEventSink` registration**. Registering it as an event sink as well would deliver every animation event twice. Since spec 020 it also records each tag as an annotation observation (`EngineObservers::RecordAnnotation`), for the cast signals.
 
 ---
 
@@ -88,6 +93,8 @@ Call-site hooks (`Hook::stl::write_call` / `write_jmp` in `extern/Detours/HookUt
 | `IntegratedMagic::SpellCooldowns::Get()` | Running spell cooldowns, keyed by spell (spec 012) |
 | `IntegratedMagic::SpellCooldownFile::Get()` | Per-spell cooldown values from `SpellCooldowns.txt` (spec 012) |
 | `IntegratedMagic::ShoutCooldowns::Get()` | Running shout cooldowns, keyed by shout (spec 013) |
+| `IntegratedMagic::Observe::ObservationQueue::Get()` | What the engine observers saw, mutex-guarded, drained once per frame (spec 020) |
+| `Application::CastSignalTracker::Get()` | Drains the observations, links them to the plugin's attack commands, builds the frame's cast signals (spec 020) |
 
 > **Note:** Spell assignment is done via free functions in `IntegratedMagic::MagicAssign` (see `include/Shared/AssignService.h`): `ComputeSpellAssignment`, `ComputeShoutAssignment`, `ComputeClearHand`, `ComputeClearShout`. These are not a singleton.
 
@@ -96,7 +103,10 @@ Call-site hooks (`Hook::stl::write_call` / `write_jmp` in `extern/Detours/HookUt
 ## Per-frame data flow
 
 ```
-PollInputDevicesHook::ProcessAndFilter(input_events)
+PollInputDevicesHook thunk
+  → Observe::FrameClock::BeginFrame() — the frame number every observation and trace line carries
+  ↓
+InputController::ProcessAndFilter(input_events)
   → InputController processes raw input
   → KeyStateStore updated (atomic per-key booleans)
   → HotkeyMatcher tests each slot combo
@@ -104,6 +114,13 @@ PollInputDevicesHook::ProcessAndFilter(input_events)
   → ExclusiveStore enforces one-at-a-time activation
   ↓
 SpellSystemController::OnFrame(dt, inputBlocked)
+  → CastSignalTracker::OnFrame — drains the ObservationQueue, links late actions to commands
+    (AttackDelivery::OnObservations), polls casters and player state, builds the frame's CastSignals
+  → OnDeliveryOutcomes() — outcomes linked late reach MagicState::OnAttackOutcomes
+  → MagicState::OnCastSignals(signals, frame, heldByGame, equipOrDraw, gameEquip) (not while input is blocked)
+      → retry releases (origin Restart) and a safety-limit exit
+  → UpdateObservationFilter() (again at the end of OnFrame)
+  → UpdateSpellCooldowns / UpdateShoutCooldowns / ConsumeInputExitRequests
   → InputController::ConsumePressedSlot() / ConsumeReleasedSlot()
   → MagicState::OnSlotPressed(slot) → returns SlotPressAction
       • Snapshots current equipment → RestoreContext
@@ -117,8 +134,20 @@ SpellSystemController::OnFrame(dt, inputBlocked)
         drawn (spell right hand, no left spell, Skip Equip Animation on, new session): a left-only slot clears the
         right spell the same way; a two-spell slot sets fullEquipAnim (InstantEquipAnim off, no skip)
   → Executes EquipIntents via MagicAction::EquipSpellInHand / EquipShoutInVoice
-  → MagicState::PumpAutomatic(dt) — advances auto-cast phases
+  → MagicState::PumpAutomatic(dt) — advances auto-cast phases; retry presses (origin Retry)
   → MagicState::PumpAutoAttack(dt) — holds synthetic attack input
+  → every attack press, held repeat and release is queued in SyntheticInput as an AttackCommand
+  ↓
+HudController::OnFrame()
+  ↓
+FlushSyntheticInput(events, blocked)
+  → AttackDelivery::BeginDelivery(blocked) — closes finished held-repeat runs, owed releases first
+  → walks the SyntheticInput queue in order: attack commands → AttackDelivery::Deliver (checks, DeliveryScope),
+    shout inputs → their own path
+  ↓
+SpellSystemController::OnDeliveryOutcomes() — what the delivery learned reaches MagicState in the same frame
+  ↓
+original PollInputDevices inside RealInputDispatchScope (actions the real events run are traced src=real)
   ↓
 DXGIPresentHook → HudManager::DrawHudFrame()
   → Reads MagicState + slot config → HudView
@@ -157,14 +186,21 @@ DXGIPresentHook → HudManager::DrawHudFrame()
 - `waitingChargeComplete` — charge is in progress, waiting for `IsChargeComplete`
 - `chargeComplete` — charge spell has been detected as fully charged
 - `holdFiredAndWaitingCastStop` — Hold mode: attack was sent, waiting for final castStop
-- `pendingRestartNextFrame` — UP was dispatched this frame; DOWN should go on the next frame
+- `pendingRestartNextFrame` — a retry's UP was dispatched; its DOWN goes in a later frame than `restartReleaseFrame`
 - `needsManualFireInKReady` — cast was confirmed externally without a synthetic hold; fire via stopAttack from kReady
 - `chargeSkipped` — Skip Channeling forced this hand's charge in the current attempt. An interruption while set is a real failure (finish + finalize, no retry), never "spurious". Reset by `FinishHand`, `RequestAutoAttackStart`, the post-cast spurious branch and every value reset of `HandMode`
 - `skipMagickaOwed` — Skip Channeling: the charge cost the game did not drain because the charge was skipped. Set with `chargeSkipped`, paid by `OnSpellFired` (`SpellFiredResult::magickaToDrain`), and reset in the same places as `chargeSkipped`, so a failed attempt costs nothing extra
-- `cooldownStreamID` / `cooldownStreamSlot` — spell cooldowns (spec 012): the concentration spell streaming from this hand's slot, and its slot. Set at `StartCastImpl`, ended by the caster poll (`OnCooldownStreamEnded`), and flushed (cooldown started, no hand rule) by `FinishHand` and by every `ResetHandMode`
-- `startRequestSecs` — time spent in `StartRequested` before timing out and retrying
-- `startFailSecs` — total time the current attempt has spent without a stable cast. Restarts do not reset it; `RequestAutoAttackStart`, `FinishHand`, every `HandMode` reset and a cast lasting `kSpuriousInterruptWindowSecs` (0.2 s) do. At `kMaxCastStartSecs` (1.0 s) the session ends (spec 005)
-- `equipAnimGraceSecs` / `equipAnimGraceActive` — drawn activation only: time the game spent playing its equip/draw animation (`IsEquipping`), which goes here instead of `startFailSecs`, at most `kMaxEquipAnimGraceSecs` (2.0 s). Reset wherever `startFailSecs` is (spec 007)
+- `cooldownStreamID` / `cooldownStreamSlot` — spell cooldowns (spec 012): the concentration spell streaming from this hand's slot, and its slot. Set at `StartCastImpl`, ended by the caster poll (`OnCooldownStreamEnded`), and flushed (cooldown started) by `FinishHand` and by every `ResetHandMode`
+- `actionAccepted` — spec 020: the hand's press or a held repeat ran the expected action, accepted, in this attempt. Needed (with the caster in `kUnk02`) to confirm through the caster
+- Start of the attempt (spec 020, reset by `RequestAutoAttackStart`, `FinishHand` and every `HandMode` reset):
+  - `startWait` (`StartWait`) — `Pressed` (the press went out, waiting for its outcome or the confirmation), `Blocked` (refused for a passing reason, waiting for a signal), `Paused` (not delivered because of a menu or the pause, waiting for `MenuClosed`)
+  - `startRefusedFrame` — frame of the refusal; only a signal of a later frame frees the retry
+  - `equipHold` — the refusal came while the game's own equip ran: only an equip signal frees the retry
+  - `startRetryFrame` — 0, or the frame from which a freed retry is sent (the signal's frame + 1, so a held repeat gets one frame to start the cast first)
+  - `restartReleaseFrame` — frame of a retry's release; its press waits for a later frame (`pendingRestartNextFrame`)
+  - `startQuietSecs` / `startTotalSecs` — the safety limits: quiet time is reset by every signal and does not advance while the game holds the player, an equip or draw animation plays, or the hand is `Paused`; total time is never reset during the attempt
+  - `lastStartSignal` — the last signal seen, for the safety-limit trace only
+- `releaseInterrupted` / `releaseRetried` / `staleFireExpected` — spec 020, the lost release (see the cast phase loop)
 - `castingElapsedSecs` — elapsed time since cast confirmed (Casting phase)
 - `waitingSpellFireFinalize` — waiting for spell fire event or caster idle to finalize
 - `spellFireFinalizeSecs` — time since spell fire finalize was scheduled
@@ -182,6 +218,8 @@ DXGIPresentHook → HudManager::DrawHudFrame()
 - `sheatheWaitSecs` — time spent waiting for sheathe; gives up after `kSheatheWaitTimeoutSec`
 
 **`AutoAttackState _aa`** — synthetic attack hold state: `heldLeft/heldRight`, `secsLeft/secsRight`; helpers `Held(Hand)`, `Secs(Hand)`.
+
+**`FrameFacts _frameFacts`** — spec 020: the frame number and the tracker's frame facts (`heldByGame`, `equipOrDraw`, `gameEquip`), stored by `OnCastSignals` for the rest of the frame (`PumpCastPhase`, `OnAttackOutcomes`, `OnCasterInterrupt`). The domain sees no game types: the tracker interprets them.
 
 **`ShoutState _shout`** — voice slot lifecycle:
 - `modeShoutID`, `finished`, `held`, `heldSecs` — shout/power identity and hold state
@@ -209,17 +247,20 @@ DXGIPresentHook → HudManager::DrawHudFrame()
 
 For `Automatic` (and `Hold` with `wantAutoAttack`), the plugin drives the cast via synthetic attack input:
 
-1. **StartRequested** — attack button held DOWN. Waits for caster to reach `kUnk02` (stable charging state).  
-   - If interrupted by a spurious `OnCasterInterrupt` (pre-cast noise): releases UP, sets `pendingRestartNextFrame`. On the next frame, goes DOWN again.
-   - If `kRedispatchInterval` (0.15 s) elapses without progress: same UP → DOWN restart.
-   - **Retry bound**: when a plugin-cast hand's `startFailSecs` reaches `kMaxCastStartSecs` (1.0 s), `PumpAutomatic` ends the session through `ForceExit` (the same exit as the 30 s timeout), before pumping the cast phases. Log: `PumpAutomatic: hand=<L|R> cast did not start in <s>s -> ForceExit`. See `specs/005-fix-left-hand-block/`.
-     - **Exception** (`PartnerCarriesDualCast`, spec 015): in a dual cast carried by one caster (dual-cast perk: the partner is past `StartRequested`, its caster flagged `kDualCasting` and not idle), the idle hand is not a failed start. Without it a concentration dual cast was ended 1 s after it started. Log: `PumpAutomatic: hand=<L|R> idle, partner carries the dual cast -> retry bound skipped`.
-   - **Equip-animation pause** (spec 007): in a drawn activation, while the game reports `IsEquipping` (read through `IsEquipAnimationPlaying` in `Shared/HandDiagnostics.h`), `PumpCastPhase` adds the frame time to `equipAnimGraceSecs` instead of `startFailSecs`, for at most 2.0 s per attempt. The presses do not change.
-     - **Why**: with Skip Equip Animation OFF, a spell equipped in the left hand during the draw restarts the draw animation (about 1.4 s), and a left-hand cast begins only after that animation ends.
-     - **Dual cast**: both hands read the same variable, so they pause together.
-     - **Logs**: `[FLOW] EquipAnimGrace: hand=<L|R> equip animation playing -> retry bound paused` and `... retry bound resumes after <s>s (animation done|cap reached)`.
-     - See `specs/007-fix-drawn-weapon-cast/` (research R11).
-   - **Dual-cast sync**: in dual-cast mode, whenever one hand restarts, the other is also released so both hands go DOWN together on the same frame — required for the game's behavior machine to stay in dual-cast mode.
+1. **StartRequested** — attack button held DOWN. The start is driven by what the game did, not by timers (spec 020, `specs/020-auto-attack-rework/`, contract G7). Each plugin-cast hand is in one wait (`StartWait`):
+   - **Pressed**: the press went out. Its outcome comes from `AttackDelivery` (`MagicState::OnAttackOutcomes`):
+     - not delivered for a permanent reason (handler missing or disabled, fighting controls off, cannot process): the session ends (`ForceExit`). Log: `[Trace] ... start not-delivered hand=<L|R> reason=<...> -> ForceExit`;
+     - not delivered because of a menu or the pause: `Paused`;
+     - the expected action accepted (in the delivery, or linked late from the player's update): `actionAccepted`;
+     - the action refused, or no action while the caster is still below `kUnk02`, and no action accepted yet in the attempt: `Blocked` (`BlockStart`). An `Interrupt` signal on a `Pressed` hand does the same.
+   - **Blocked**: waits for a state-change signal (`CastSignal`, built by `CastSignalTracker`: clip end, annotation, graph notify, weapon state, caster state, equip end, game-hold end, interrupt, menu closed) observed in a later frame than the refusal. When the refusal came while the game's own equip ran (`equipHold`), only an equip signal frees it (an equip clip's end, `Magic_Equip_Out`, `IsEquipping` 1 → 0, an expired equip clip). The retry goes out from the next frame (`startRetryFrame`), so a held repeat still gets a frame to start the cast: `RetryStart` releases the hand (origin `Restart`), and its press goes out in a later frame (origin `Retry`, `restartReleaseFrame`).
+   - **Paused**: `MenuClosed` retries it.
+   - **The game's own equip** (`IsGameEquipRunning`, read as `FrameFacts::gameEquip`): a `MagicForceEquip*` action accepted since the last plugin press and not yet ended by an equip signal, or an `*Equip*.hkx` clip of the player active. Clips are keyed by generator and expire after 2.0 s (`kMaxEquipClipSecs`): the shield draw activates its equip clips in two graphs and deactivates one, which once held the flag on for minutes.
+   - **Confirmation** (`Casting`): the caster in `kUnk02` with `actionAccepted` (`confirm:caster`), or `OnCasterStartCast` of the slot spell (`confirm:startcast`; for concentration it comes before the held repeat's action is linked, so it does not need `actionAccepted`).
+   - **Safety limits** (`PumpAutomatic`, research R12): quiet time `kMaxCastStartSecs` (1.0 s, no signal, not counted while the game holds the player, an equip or draw animation plays, or the hand is `Paused`) or total time `kMaxCastStartTotalSecs` (3.0 s) ends the session through `ForceExit`. They replace the spec 005 retry bound (`startFailSecs`), the spec 007 equip-animation pause (`equipAnimGraceSecs`, 2.0 s), the 0.15 s redispatch timer (`kRedispatchInterval`) and the 0.2 s spurious-interrupt window (`kSpuriousInterruptWindowSecs`), all removed.
+     - **Exception** (`PartnerCarriesDualCast`, spec 015): in a dual cast carried by one caster (dual-cast perk: the partner is past `StartRequested`, its caster flagged `kDualCasting` and not idle), the idle hand is not a failed start. Log: `PumpAutomatic: hand=<L|R> idle, partner carries the dual cast -> safety limit skipped`.
+   - **Dual-cast sync**: a retry of a dual-cast hand retries its partner too when the partner is still starting: both UP in one frame, both DOWN in the next. A `Blocked` hand does not retry while its partner is past `StartRequested` or holds an accepted action.
+   - **Traces** (`[Trace] f=<n>`, debug build): `start hand=<L|R> <wait> -> <wait> why=<...> equip-hold=<0|1> caster=<n>`, `start hand=<L|R> retry freed signal=<kind> ... -> retry at f=<n>`, `start retry hand=<L|R> signal=<kind> dual=<0|1>`, `start hand=<L|R> Pressed -> Casting why=confirm:<caster|startcast>`, `start safety-limit hand=<L|R> limit=<quiet|total> ...`, `signal <kind> ...`, `game-equip on|off (action=<0|1> clips=<n>)`, `equip clip expired '<name>' after <s>s`. Format: `specs/020-auto-attack-rework/contracts/debug-trace.md`.
 2. **Casting** — caster reached `kUnk02`. Accumulates `castingElapsedSecs`. Waits for `IsChargeComplete`.  
    - `SkipChanneling` patch (Automatic, or Press with auto-attack): once per attempt, when the caster is in `kUnk02` and the slot spell is classified `Cast` or `Bound` (`DetectSpellType`) with charge time > 0, the domain emits `forceChargeComplete`. `SpellSystemController` then calls `MagicAction::ForceChargeComplete`, which zeroes `castingTimer`.
      - **Magicka**: the game drains a charge's cost progressively (cost × frame / chargeTime), so a skipped charge pays almost nothing by itself. The domain records the unpaid part in `skipMagickaOwed`: `cost × (castingTimer − frame) / chargeTime`, where the frame term is what the game still drains in the skip frame. In dual cast with two casters charging, each hand owes half of `cost × GetDualCastCostMultiplier`. With one caster charging the dual cast (the dual-cast perk's normal case), that hand owes the skipped part of the whole `cost × GetDualCastCostMultiplier`, and the partner owes nothing. `OnSpellFired` returns it as `magickaToDrain`; in dual cast the first fire event pays both hands' owed amounts when either hand has `chargeSkipped`, whichever hand the event names. `SpellSystemController` calls `MagicAction::DrainMagicka` **after the spell fired**. Never drain during the charge: that makes the game cancel the cast, which caused the bound-weapon restart loop.
@@ -227,11 +268,14 @@ For `Automatic` (and `Hold` with `wantAutoAttack`), the plugin drives the cast v
        - both hands eligible (two casters charging): force both in the same frame;
        - one hand eligible, the partner caster idle (`kNone`) and the eligible caster flagged `kDualCasting`: force that hand only. With the dual-cast perk the game charges the dual cast through one caster, so this is the usual case (spec 014);
        - otherwise: nothing. One of two charging casters is never forced alone.
+     - **Same spell in both hands without the perk** (spec 020, `SessionState::pairedHands`, set at `OnSlotPressed` when both hands hold the same spell with auto-attack and `isDualCasting` is false): two separate casts, but `PumpAutomatic` forces both charges in the same frame, or neither, so both hands release and fire together. A hand charging alone charges normally. Each hand owes the skipped part of its own cost (`cost`, no dual multiplier) and pays it at its own fire event. Forced apart, the first hand fired alone and the game's `MagicForceEquip` (after the two-hand equip) or `MagicWeap_ForceEquip` (after the first bound weapon summon) killed the other hand's release. Log: `SkipChanneling: applied paired L+R ...`.
        - Either hand's `chargeSkipped` ends the attempt's skip. Logs: `SkipChanneling: applied dual hand=<L|R> (one caster) ...` and, when a dual charge completes without the skip, `SkipChanneling: not applied dual hand=<L|R> ... reason=<partner busy|no dual flag|never eligible>`.
-     - **Failure**: an interruption after the skip ends the hand(s) with no retry.
+     - **Failure**: an interruption after the skip ends the hand(s) with no retry, unless the game's own equip runs (see below).
      - See `specs/002-fix-skip-channeling-bound/` and `specs/014-fix-skip-channeling-dual/`.
-   - **Real interruption** (cast longer than `kSpuriousInterruptWindowSecs`): `OnCasterInterrupt` calls `FinishAndFinalize` for the hand, and for its dual-cast partner. That is `FinishHand` + `ScheduleSpellFireFinalize`, so the session ends and the gear comes back once nothing is left. Before spec 005 the hand was only finished, and the slot stayed active until the 30 s timeout (Automatic) or the hotkey release (Hold). Log: `OnCasterInterrupt: hand=<..> real interrupt -> finish + finalize session`.
+   - **Interruption while the game's own equip runs** (spec 020): the hand goes back to `StartRequested`, `Blocked` with `equipHold` (charge and skip state reset), and retries on the equip's end. Log: `start hand=<..> Pressed -> Blocked why=interrupt:game-equip`.
+   - **Real interruption** (any other interruption after the confirmation): `OnCasterInterrupt` calls `FinishAndFinalize` for the hand, and for its dual-cast partner. That is `FinishHand` + `ScheduleSpellFireFinalize`, so the session ends and the gear comes back once nothing is left. Before spec 005 the hand was only finished, and the slot stayed active until the 30 s timeout (Automatic) or the hotkey release (Hold). Log: `OnCasterInterrupt: hand=<..> real interrupt -> finish + finalize session`.
 3. **WaitingChargeRelease** — charge detected as complete. Attack button released UP. Spell fires.
+   - **Lost release** (spec 020, `releaseInterrupted` / `releaseRetried` / `staleFireExpected`): an interruption here comes before the spell fired. The usual cause is the game's `MagicForceEquip`, about 0.1 s after a two-hand spell equip, which kills the first hand's release in a same-spell slot without the dual-cast perk when Skip Channeling made it that fast. `OnCasterInterrupt` only marks the hand. Once the caster is idle with no fire, `PumpCastPhase` retries the attempt once (back to `StartRequested`, DOWN next frame) instead of finishing the hand. The safety limits still apply, and dual cast is excluded. The lost release may still send its fire event a few frames late; `OnSpellFired` ignores a fire event while the hand is only marked, or after the retry until it reaches `WaitingChargeRelease` again (the caster state cannot tell: a real fire event also arrives with the caster back in `kNone`). The spell cooldown started at the lost release keeps running. Logs: `[State] OnCasterInterrupt: hand=<..> release interrupted before the fire ...`, `[FLOW] PumpCastPhase: hand=<..> release lost (interrupted before the fire) -> retry (DOWN next frame)` / `release lost again -> finish (retry already used)`, `[State] OnSpellFired: hand=<..> late fire event of the lost release -> ignored (phase=<n>)`.
 4. **Done** — `OnSpellFired` received; `FinishHand` called; session exits.
 
 ---
@@ -245,25 +289,18 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
   - **Concentration spells**: `StartCastImpl` sets the hand's stream watch (`BeginCooldownStream`). `UpdateSpellCooldowns` polls the hand's caster each frame; once it no longer streams that spell (not in `kUnk04`, `kCharging` or `kCasting`, or another spell), `OnCooldownStreamEnded` releases it. `StartCastImpl` reports the cast while the caster is still in `kUnk04`, so testing `kCasting` alone ended every stream on the next frame (fixed in spec 015). If the hand ends first, `FinishHand` / `ResetHandMode` flush the watch and start the cooldown there.
   - **Attribution** (`AttributeRelease`): only the active session's spell in that hand counts. A two-handed spell (stored in the slot's left entry) reported on the other caster is counted on its session hand. Casting outside the plugin never starts a cooldown.
 - **The value** (`MagicConfigAdapter::ResolveCooldown`, read at the release): the `SpellCooldowns.txt` entry, else the `[SpellCooldowns]` table cell of `DetectSpellType` × `DetectSpellLevel` (the costliest effect's minimum skill: <25 Novice, 25–49 Apprentice, 50–74 Adept, 75–99 Expert, ≥100 Master), 0 for powers and shouts. A cooldown already running keeps its time, so a dual cast starts one.
-- **The hand rule** (`ApplyCooldownHandRule`, cooldown above 0, the session still on that spell in that hand):
-
-  | Mode | Action |
-  |---|---|
-  | A bound weapon spell, any mode (spec 017) | none: the weapon stays summoned and the cooldown runs while it does; the slot ends by its mode, the dismissal, or a forced exit (see [Bound weapons](#bound-weapons-spec-017)). `OnSpellFired`'s `pressActive` branch skips it too |
-  | Hold without auto-attack, Press | `FinishAndFinalize(hand)`; both hands in dual cast |
-  | Automatic, Hold with auto-attack | none: they already end after this cast |
-  | A skipped charge still owed (`chargeSkipped && skipMagickaOwed > 0`, either dual hand) | none at the release: `OnSpellFired`'s `pressActive` branch applies it after the drain |
+- **No hand rule** (spec 020): a cooldown never ends the hand. Press waits for its second press and Hold for the hotkey release, with or without auto-attack, while the cooldown runs; Automatic and Hold with auto-attack end after the cast by themselves; a bound weapon stays summoned (see [Bound weapons](#bound-weapons-spec-017)). During the cooldown the spell stays in hand and the player may still cast it with the game's button: the cooldown only blocks activating slots. Specs 012 to 017 ended Press and Hold without auto-attack at the release (`ApplyCooldownHandRule`, removed in spec 020 after the in-game run of 2026-12-12).
 
 - **Slot cooldown (spec 015)**: a slot with a spell in each hand also goes on its own cooldown, `max(a, b) + 50% × min(a, b)` of the two spells' cooldowns (`TwoSpellSlotCooldownSecs`, `Shared/SpellCooldownLimits.h`). The two may be the same spell: a dual-cast Fireball (10 s) slot waits 15 s. A single spell or a two-handed spell (left entry only) gets none.
   - **The start**: `MagicState::StartSlotCooldown`, at the activation's first counted release, from `OnSpellReleased` and from `FlushCooldownStream` (a flushed concentration stream does not go through `OnSpellReleased`). It does not depend on the released spell's own cooldown, so the other hand not casting does not matter. The spells are the session's `activeLeftID` / `activeRightID` while the session is on that slot, else the slot assignment. A later release logs `slot already running`.
   - **The store**: a second map in `SpellCooldowns`, keyed by slot number (`StartSlot`, `GetSlot`, `TickSlots`, `SlotCount`), so it survives reassigning, removing or swapping the slot's spells. `Clear`, `Empty` and `ClearCount` cover both maps; it ticks and clears with the spell cooldowns.
   - **The reader**: `SlotSpellCooldown` returns the cooldown that ends last among the slot cooldown and the slot's spells' cooldowns (`fromSlot` marks the slot one), which the gate, the HUD and the popup read. The ring follows that one and can jump when another becomes the last. Shout slots ignore it while it keeps counting down.
-  - **The hand rule** is unchanged: it still depends only on the released spell's own cooldown. See `specs/015-two-spell-slot-cooldown/`.
+  - See `specs/015-two-spell-slot-cooldown/`.
 - **The gate** (`OnSlotPressed`): right after the "active slot pressed again" branch, so a Press session can still be turned off; a slot whose `SlotSpellCooldown` is on cooldown ignores the press (no gear change, no exit). Shout slots are never checked.
 - **The clock** (`UpdateSpellCooldowns`, first in `SpellSystemController::OnFrame`): ticks only while `!UI::GameIsPaused()`.
 - **The clears** (`ClearSpellCooldowns`: drop the watches, then `SpellCooldowns::Clear()`): `kPostLoadGame`, `kNewGame`, `NotifyLoadGame` (`TESLoadGameEvent`, which drops the watches before its `ForceExit`), and the first frame the patch is seen off.
 - **The look**: `HudController` fills `onCooldown` / `cooldownProgress` of spell slots from `SlotSpellCooldown` (the spell that ends last), and `justFinishedCooldown` on the on → off edge; a change of `SpellCooldowns::ClearCount()` resets that edge, so a clear never pulses. The popup passes the cooldown to `DrawSlotVisual` only while the patch is on.
-- **Logs** (`[Cooldown]`, debug): `release`, `stream start|end|flushed`, `release ignored`, `start`, `none`, `already running`, `hand=<L|R> mode=<Hold|Press> released with cooldown -> finish + finalize[ (dual)][ (after fire)]`, `charge skipped -> hand rule after the fire`, `hand=<L|R> mode=<Press|Hold> spell=<id> bound weapon -> hand rule skipped (weapon stays|after fire)` (spec 017), `end`, `slot=<s> press REFUSED: spell=...|slot cooldown ...`, `cleared (<reason>): <n> cooldown(s), <m> slot cooldown(s), <w> stream watch(es) dropped`; spec 015: `slot start: slot=<s> L=<id> (<a>s) R=<id> (<b>s) -> <t>s`, `slot already running`, `slot=<s> spells changed -> slot cooldown kept`, `slot end`. Always on: the file summary `[Cooldown] file: <k> spell cooldown(s) loaded, <s> line(s) skipped (<path>)` and one warning per bad line.
+- **Logs** (`[Cooldown]`, debug): `release`, `stream start|end|flushed`, `release ignored`, `start`, `none`, `already running`, `end`, `slot=<s> press REFUSED: spell=...|slot cooldown ...`, `cleared (<reason>): <n> cooldown(s), <m> slot cooldown(s), <w> stream watch(es) dropped`; spec 015: `slot start: slot=<s> L=<id> (<a>s) R=<id> (<b>s) -> <t>s`, `slot already running`, `slot=<s> spells changed -> slot cooldown kept`, `slot end`. Always on: the file summary `[Cooldown] file: <k> spell cooldown(s) loaded, <s> line(s) skipped (<path>)` and one warning per bad line.
 
 ---
 
@@ -271,11 +308,11 @@ An opt-in patch (`spellCooldownsPatch`, off by default): a spell released from a
 
 A slot whose bound weapon spell summoned its weapon keeps it until the player ends the slot. See `specs/017-fix-bound-weapon-cooldown-exit/`.
 
-- **The hand rule**: skipped for bound weapon spells (`DetectSpellType == SpellType::Bound`), at the release and after the fire, so spell cooldowns no longer end the slot at the summon. The cooldown still starts at the summon.
+- **The cooldown**: starts at the summon and never ends the slot (spec 020 removed the cooldown hand rule for every spell).
 - **The safety timeout**: `PumpAutomatic` restarts `activeTimeoutSecs` instead of `ForceExit` while `IsBoundWeaponHeld()`: a hand of the session, not finished, with a bound weapon session spell, and the player holding (either hand) the weapon that spell summons (`SummonsWeapon`, `Shared/SpellTypeDetector.h`). Once the weapon is gone the timeout is again the fallback exit.
 - **The dismissal**: when the game unequips the slot's summoned weapon (its duration ended), `MagicEquipSink`'s unequip branch (not in slot setup, `IsAssociatedBoundWeaponOfSlot`) queues a task → `SpellSystemController::NotifyBoundWeaponDismissed` → `MagicState::OnBoundWeaponDismissed`, which `FinishAndFinalize`s the hand(s) whose session spell summons it (both in dual cast), and the slot ends with the restore. Ignored when the session is inactive, the hand is finished, the player still holds the weapon, or the hand still holds its spell (a weapon dropped when the slot equipped the spell).
 - **Other exits**: second press (Press), hotkey release (Hold), sheathing (`ShouldForceInterrupt`), and the other forced exits. Attacks with the weapon reach the game: the hand is not plugin-cast after the summon.
-- **Logs** (debug): `[Cooldown] ... bound weapon -> hand rule skipped (weapon stays|after fire)`, `[State] PumpAutomatic: TIMEOUT skipped, bound weapon in hand slot=<n> -> timer restarted`, `[EquipSink] bound weapon <id> of the active slot unequipped -> dismissal check`, `[State] OnBoundWeaponDismissed: weapon=<id> hand=<L|R|both> -> finish + finalize` / `ignored (<not active|still held|no hand>)`.
+- **Logs** (debug): `[State] PumpAutomatic: TIMEOUT skipped, bound weapon in hand slot=<n> -> timer restarted`, `[EquipSink] bound weapon <id> of the active slot unequipped -> dismissal check`, `[State] OnBoundWeaponDismissed: weapon=<id> hand=<L|R|both> -> finish + finalize` / `ignored (<not active|still held|no hand>)`.
 
 ---
 
@@ -420,7 +457,15 @@ An opt-in patch (`separateShoutCooldownsPatch`, off by default): each player sho
 
 **`Outbound::RestoreOneHand` / `ReequipPrevExtraEquipped`** (`include/Adapters/Outbound/RestoreEquip.h`) — restores items from `RestoreContext::snapshot`. Handles per-hand objects, spells, shout, and extra worn items.
 
-**`SyntheticInput` / `detail::DispatchAttack` / `detail::DispatchShout`** (`include/Adapters/Outbound/SyntheticInput.h`) — injects synthetic attack/release input events into the game's input queue to trigger auto-cast without user pressing buttons.
+**`AttackDelivery`** (`include/Adapters/Outbound/AttackDelivery.h`, spec 020) — the one path of the plugin's attack presses, held repeats and releases into `PlayerControls::attackBlockHandler->ProcessButton` (contract G1):
+- **Commands**: `AttackCommand` (id, hand, phase `Press|Hold|Release`, origin `Start|Retry|Hold|Restart|Stop|Exit|Takeover`), built by `MakeCommand`.
+- **Checks first** (G2): handler missing, handler disabled, fighting controls disabled, menu, pause, `CanProcess`. A failed check is `NotDelivered(<reason>)` and the handler is not called.
+- **One scope per delivery** (G3): `DeliveryScope` with the command id, so the observers link the action the game runs to the command (in the delivery, or late from the player's update, `OnObservations`).
+- **Reusable events**: one `ButtonEvent` per hand, never freed per call.
+- **Owed releases** (G8): a release not delivered is owed and goes first in the next `BeginDelivery` whose checks pass, even after a load. While one is owed, the hand's other commands are not delivered.
+- **Outcomes**: `Outcomes()` / `ClearOutcomes()`, read by `SpellSystemController::OnDeliveryOutcomes` → `MagicState::OnAttackOutcomes`.
+
+**`SyntheticInput` / `detail::DispatchAttack` / `detail::DispatchShout`** (`include/Adapters/Outbound/SyntheticInput.h`) — one ordered queue of plugin inputs, walked by `FlushSyntheticInput` in the poll thunk: attack commands go to `AttackDelivery::Deliver`, shout inputs keep their own path (one reusable event). The retained-event stream (`EnqueueRetainedEvent`) carries only the player's own events replayed by the input layer, never a plugin command.
 
 ---
 
@@ -460,7 +505,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 
 `include/UI/` — all rendered via ImGui on the DXGI Present hook.
 
-**`HudManager`** — coordinator. Reads `MagicState` + slot config, builds `HudView`, delegates to drawers.
+**`HudManager`** — coordinator. Reads `MagicState` + slot config, builds `HudView`, delegates to drawers. The Magic Menu always shows the small HUD (unless the assignment popup is open), whatever the HUD visibility flags, so a quick bind is seen at once.
 
 **`HudView`** — view model: array of `SlotView` (64 slots), each with `rightSpell`, `leftSpell`, `shoutFormID`, `cooldownProgress`, `kbCodes[3]`, `gpCodes[3]`, `canCast`, `owned` (spec 018), `onCooldown`.
 
@@ -540,7 +585,7 @@ The order is in one place, `FindFormIcon`, which `GetSpellIcon` and `GetIconForF
 | Skip channeling behavior | `src/Domain/MagicStatePump.cpp` (`PumpCastPhase` → SkipChanneling block, `PumpAutomatic` dual-cast pairing, `OnCasterInterrupt` `chargeSkipped` failure path, `OnSpellFired` magicka owed), `src/Adapters/Outbound/MagicEquip.cpp` (`ForceChargeComplete`, `DrainMagicka`), `src/Application/SpellSystemController.cpp` (`NotifyAnimEvent` → `DrainMagicka`) |
 | Skip equip animation | `include/Adapters/Outbound/MagicEquip.h` (`SetSkipEquipVars`, `ApplySkipEquipAnimReturn`) |
 | Hotkey not detected / double-firing | `include/Input/ExclusiveStore.h`, `src/Input/ExclusiveTracker.cpp`, `src/Input/InputFilter.cpp` (`ProcessButtonEvents`, `FilterEvents`), `src/Input/PhysicalReconciler.cpp` (stuck-key recovery). Check the log for `REFUSED (not exclusive) extra=` first. For shared buttons or a game action leaking during a combo, check the `HoldBack:` lines (`specs/004-fix-gamepad-slot-priority/`) |
-| Block / attack button breaking a cast (twitching, slot not ending, a hand stuck after blocking) | `include/Input/HandButtonStore.h`, `src/Input/InputFilter.cpp` (`GateHandEvent`), `src/Application/InputController.cpp` (`BuildHandGateFlags`, `TakeHeldHandButtons`), `src/Application/SpellSystemController.cpp` (`DispatchAttackPress`, `ConsumeInputExitRequests`), `src/Domain/MagicStatePump.cpp` (`OnCasterInterrupt`, `PumpAutomatic` retry bound). Check the `HandGate:` lines (`specs/005-fix-left-hand-block/`) |
+| Block / attack button breaking a cast (twitching, slot not ending, a hand stuck after blocking) | `include/Input/HandButtonStore.h`, `src/Input/InputFilter.cpp` (`GateHandEvent`), `src/Application/InputController.cpp` (`BuildHandGateFlags`, `TakeHeldHandButtons`), `src/Application/SpellSystemController.cpp` (`DispatchAttackPress`, `ConsumeInputExitRequests`), `src/Domain/MagicStatePump.cpp` (`OnCasterInterrupt`, `PumpAutomatic` safety limits). Check the `HandGate:` lines (`specs/005-fix-left-hand-block/`) |
 | Hotkey in the Magic Menu triggers a menu action (quick bind or wheel), or a quick bind fills the wrong slot | `src/Input/MagicMenuHold.cpp`, `src/Input/QuickBindResolver.cpp` (overlapping hotkeys, `QuickBind:` lines), `src/Application/InputController.cpp` (`ProcessAndFilter`, Magic Menu block). Check the `MenuHold:` lines first: `held` with no `consumed` = the hotkey never became fully held; no line = not a hold code, or the event never reached the filter (`specs/008-fix-magic-menu-hotkey-leak/`) |
 | Hotkey rebinding | `include/Input/CaptureState.h`, `Application::InputController::RequestHotkeyCapture()` |
 | The SKSE menu reacts during a hotkey capture, or a capture takes the wrong input | `src/UI/CaptureInputGuard.cpp`, `src/Adapters/Inbound/DXGIPresentHook.cpp` (`PollCapturedInput`), `src/Adapters/Inbound/WndProcHook.cpp`, `src/UI/MENU.cpp` (`DrawKeyValueCapture`). Check the `CaptureGuard:` / `Capture:` lines first (`specs/009-fix-capture-input-leak/`) |
@@ -552,11 +597,12 @@ The order is in one place, `FindFormIcon`, which `GetSpellIcon` and `GetIconForF
 | Adding a new config option | `include/Config/Config.h` + relevant `Ports/` file + `src/Config/ConfigAdapter.cpp` |
 | Save/load slot assignments | `include/Persistence/SaveSpellDB.h`, `src/Persistence/SaveSpellDB.cpp` |
 | Global spell settings (mode, auto-attack) | `include/Persistence/SpellSettingsDB.h` |
-| Slot fails with weapons drawn and a weapon or shield in a hand (draw restarts, `cast did not start`) | `src/Domain/MagicStatePump.cpp` (`PumpCastPhase` equip-animation pause, `PumpAutomatic` retry bound), `include/Shared/HandDiagnostics.h`. Check the `Activation hands:` / `Press hands:` lines first (`eq=1/0` = the game's equip animation is playing). See `specs/007-fix-drawn-weapon-cast/` |
-| A bound weapon slot ends right after the summon, after 30 s, or stays after the weapon is gone | `src/Domain/MagicStatePump.cpp` (`ApplyCooldownHandRule`, `OnSpellFired` `pressActive` branch, `PumpAutomatic` timeout, `IsBoundWeaponHeld`, `OnBoundWeaponDismissed`), `src/Adapters/Inbound/EquipEventAdapter.cpp` (unequip branch), `src/Shared/SpellTypeDetector.cpp` (`SummonsWeapon`). Check the `bound weapon` lines first (`specs/017-fix-bound-weapon-cooldown-exit/`) |
+| Slot fails with weapons drawn and a weapon or shield in a hand (draw restarts, `start safety-limit`) | `src/Domain/MagicStatePump.cpp` (`OnCastSignals`, `PumpAutomatic` safety limits), `src/Application/CastSignalTracker.cpp` (equip signals, `IsGameEquipRunning`), `include/Shared/HandDiagnostics.h`. Check the `Activation hands:` / `Press hands:` lines (`eq=1/0` = the game's equip animation is playing) and the `[Trace] ... start` and `game-equip` lines first. See `specs/007-fix-drawn-weapon-cast/` and `specs/020-auto-attack-rework/` |
+| A slot cast does not start, starts late, or retries in a loop (auto-attack) | `src/Adapters/Outbound/AttackDelivery.cpp` (checks, outcomes, owed releases), `src/Adapters/Inbound/EngineObservers.cpp` (action, graph notify and clip hooks), `src/Application/CastSignalTracker.cpp` (signals, game equip), `src/Domain/MagicStatePump.cpp` (`OnAttackOutcomes`, `OnCastSignals`, `BlockStart`, `RetryStart`, `PumpCastPhase` confirmation, `PumpAutomatic` safety limits), `src/Application/SpellSystemController.cpp` (`OnFrame` order, `OnDeliveryOutcomes`, `DispatchAttackPress`). Check the `[Trace] ... start` and `deliver` lines first (`specs/020-auto-attack-rework/`) |
+| A bound weapon slot ends right after the summon, after 30 s, or stays after the weapon is gone | `src/Domain/MagicStatePump.cpp` (`PumpAutomatic` timeout, `IsBoundWeaponHeld`, `OnBoundWeaponDismissed`), `src/Adapters/Inbound/EquipEventAdapter.cpp` (unequip branch), `src/Shared/SpellTypeDetector.cpp` (`SummonsWeapon`). Check the `bound weapon` lines first (`specs/017-fix-bound-weapon-cooldown-exit/`) |
 | A slot does nothing when pressed, a slot looks unavailable on the HUD, or a shout or power slot ends after 1.5 s | `src/Shared/KnownForms.cpp`, `src/Domain/SlotOwnership.cpp`, `src/Domain/MagicStateSlot.cpp` (`RefuseUnownedSlot`), `src/Domain/MagicStatePump.cpp` (`PumpAutomatic` start deadline), `src/Domain/CasterUtil.cpp` (`IsVoiceStarted`), `src/Domain/MagicStateLifecycle.cpp` (`ForceExit` shout release). Check the `press REFUSED` and `ShoutStart:` lines first (`specs/018-fix-unowned-slot-stuck/`) |
 | A left-hand slot cast fires at a wrong angle (not toward the crosshair), weapons sheathed or drawn with a spell in the right hand | `src/Domain/MagicStateSlot.cpp` (`OnSlotPressed` `raiseHands` / `clearRightSpell`), `src/Application/SpellSystemController.cpp` (`DispatchSlotEvents` right-hand clear and draw, `OnCastStarted` release line). Compare the draw events (`WeapEquip_Out` vs `Magic_Equip_Out`). Check the `sheathed activation` and `Release hands:` lines first (`specs/019-fix-left-spell-aim/`) |
-| A spell goes on cooldown wrongly, never does, or a slot stays blocked (spell cooldowns) | `src/Domain/SpellCooldowns.cpp`, `src/Domain/MagicStatePump.cpp` (`OnSpellReleased`, `ApplyCooldownHandRule`, the stream API, `OnSpellFired` `pressActive` branch), `src/Domain/MagicStateSlot.cpp` (gate, `FinishHand` flush), `src/Application/SpellSystemController.cpp` (`NoteSpellRelease`, `UpdateSpellCooldowns`, `ClearSpellCooldowns`), `src/Config/ConfigAdapter.cpp` (`ResolveCooldown`), `src/Persistence/SpellCooldownFile.cpp`. A two-spell slot blocked too long or too short: `StartSlotCooldown` / `SlotSpellCooldown` in `MagicStatePump.cpp` and the slot map in `SpellCooldowns.cpp`. Check the `[Cooldown]` lines first (`specs/012-spell-cooldowns/`, `specs/015-two-spell-slot-cooldown/`) |
+| A spell goes on cooldown wrongly, never does, or a slot stays blocked (spell cooldowns) | `src/Domain/SpellCooldowns.cpp`, `src/Domain/MagicStatePump.cpp` (`OnSpellReleased`, the stream API), `src/Domain/MagicStateSlot.cpp` (gate, `FinishHand` flush), `src/Application/SpellSystemController.cpp` (`NoteSpellRelease`, `UpdateSpellCooldowns`, `ClearSpellCooldowns`), `src/Config/ConfigAdapter.cpp` (`ResolveCooldown`), `src/Persistence/SpellCooldownFile.cpp`. A two-spell slot blocked too long or too short: `StartSlotCooldown` / `SlotSpellCooldown` in `MagicStatePump.cpp` and the slot map in `SpellCooldowns.cpp`. Check the `[Cooldown]` lines first (`specs/012-spell-cooldowns/`, `specs/015-two-spell-slot-cooldown/`) |
 | A shout is blocked wrongly, or one shout blocks another (separate shout cooldowns) | `src/Application/SpellSystemController.cpp` (`UpdateShoutCooldowns`, `WriteVoiceTimer`, `ClearShoutCooldowns`), `src/Adapters/Outbound/VoiceTimer.cpp`, `src/Domain/ShoutCooldowns.cpp`, `src/Domain/MagicStateSlot.cpp` (shout gate, old early exit), `src/Domain/MagicStatePump.cpp` (`SlotShoutCooldown`), `src/Domain/SlotCooldownTracker.cpp` (bypass, `NoteVoiceRise`), `src/Application/HudController.cpp`, `src/UI/Popupdrawer.cpp`, `src/plugin.cpp` (conflict list, clears). Check the `[Cooldown] shout` / `voice timer` lines first (`specs/013-separate-shout-cooldowns/`) |
 | The debug build fails to load (`fatal error occurred while loading plugin`), or another start-up fault | `src/plugin.cpp` (`LoadPlugin`, the load fault report), `src/Hooks.cpp`. Check the last `[Startup]` / `[Hooks] installing` line and the `[Startup] load fault:` lines first. A `game module base=0x0` means a static object reached the game at DLL load. See `specs/010-fix-debug-build-define/` (research R7) |
 
@@ -590,7 +636,8 @@ Key prefixes in logs:
 - `[SpellSystem] Release hands: hand=<L|R> spell=<id> ...`: at each cast start (`OnCastStarted`) during a session, either hand (spec 019). `ws=<n>` is the weapon state (0 sheathed, 1 want to draw, 2 drawing, 3 drawn).
 - `[State] OnSlotPressed: sheathed activation raiseHands=<0|1> clearRight=<id|0> (<right spell in slot|left-only, right spell cleared|left-only, right hand <empty|weapon>>)`, `[SpellSystem] DispatchSlotEvents: right spell <id> cleared for the cast` + `Clear hands (after): ... R=empty` and `... DrawWeaponMagicHands(true) (raiseHands)`: how a sheathed spell activation prepares the hands (spec 019).
 - **Sheathed slot casting with the left hand** (spec 019; left-only and two-spell slots): with two magic hands the game plays the magic draw (`Magic_Equip_Out`), which with the instant-equip variable skips the arm raise, and the left spell fires from the idle arm (down). With an empty right hand it plays the weapon draw (`WeapEquip_Out`, `tailCombatState`), which aims. So the right spell is cleared for the cast and restored, and a two-spell slot equips its right spell only after the draw (`[State] DeferredRight:` lines). With the hands already drawn, every skip-anim equip replays the draw: a left-only slot gets the same clear (`[State] OnSlotPressed: drawn activation clearRight=<id> (left-only, right spell cleared)`); a two-spell slot cannot defer its right spell (its equip replays the instant magic draw, which drops the left arm again), so it equips both with the full equip animation (`(two spells, full equip animation)`, `[SpellSystem] DispatchSlotEvents: InstantEquipAnim off (full equip animation)`). Raising the hands first did not help (`specs/019-fix-left-spell-aim/research.md`).
-- `[Action] synthetic attack dropped: hand=<L|R> value=<v> reason=<no handler|disabled|cannot process>`: a plugin press or release the game's attack/block handler did not take.
+- `[Trace] f=<n> cmd=<id> deliver hand=<L|R> phase=<Press|Hold|Release> origin=<...> result=<delivered|not-delivered> reason=<...>`: each plugin attack input and whether the game's attack/block handler took it (spec 020, replaces `[Action] synthetic attack dropped:`). A refused press of a plugin-cast hand ends the slot: `start not-delivered hand=<L|R> reason=<...> -> ForceExit`; a refused release is owed (`owed`, then `owed-release delivered`). Format: `specs/020-auto-attack-rework/contracts/debug-trace.md`.
+- `[Trace] f=<n> start ...`, `signal <kind>`, `game-equip on|off`: the start of an auto-attack cast (spec 020, see the cast phase loop). Also `action <name> -> accepted|refused ... src=<mod|real|other>`, `clip activate|deactivate '<file>'`, `notify '<event>'`, `anno '<tag>'`, `caster hand=<L|R> <state> -> <state>`: what the observers saw.
 
 ---
 
@@ -603,8 +650,13 @@ Key prefixes in logs:
 - Never call `MagicState::OnSlotPressed` while `_inSlotSetup = true` (re-entrant guard).
 - No namespace-scope or static-member object may call into the game at DLL load: no `RE::BSFixedString`, `REL::Relocation` or `GetSingleton()` in a global initializer. Use a function-local static, which is built on first use. In Debug, CommonLib's `REL::Module::_instance` is constructed after the plugin's static objects, and that resets the module base to 0 for every later address (spec 010, research R7).
 - Every value reset of a `HandMode` goes through `ResetHandMode`, never `_left = {}` / `_right = {}` directly, and `FinishHand` flushes the stream watch: a concentration stream still running when its hand ends starts its cooldown there, and no watch survives into the next session (spec 012).
-- With Skip Channeling, the spell cooldown hand rule never finishes a hand whose skipped charge is still owed; `OnSpellFired` applies it after the drain (spec 012).
+- A spell cooldown never ends a hand or a session; only the mode, the player or a forced exit does (spec 020).
 - Only `SpellSystemController` writes the game's voice timer (`VoiceTimer::Write`), and only while `ShoutCooldownsActive()` (spec 013).
 - A plugin equip or restore of the voice slot is followed by `WriteVoiceTimer(<form>)` in the same call, before any shout dispatch (spec 013).
 - Textures are created only on the main thread, which also runs the Present hook. `IconDecodeWorker` never touches `RE::`, D3D or `MagicState`, and the Wheeler icon index is written only at `kDataLoaded` (spec 016).
+- The engine observers (action detour, `NotifyAnimationGraph`, clip `Activate` / `Deactivate`) always call the previous function with the same arguments and return its result; for any actor but the player they do nothing else (spec 020, G4, G5).
+- Observers only push into the `ObservationQueue`. `MagicState` changes only on the frame path (`SpellSystemController::OnFrame`, `OnDeliveryOutcomes`) and in the hook callbacks that already called it (animation events, caster interrupt and start) (spec 020, G6).
+- Every start retry follows a signal observed in a later frame than the refusal; no timer triggers a retry, and a permanent "not delivered" ends the session (spec 020, G7).
+- Every delivered press has a release on every exit path; a release not delivered is owed and delivered first (spec 020, G8).
+- Every attack input of the plugin goes through `AttackDelivery`; nothing else calls `attackBlockHandler->ProcessButton` (spec 020, G1).
 - In dual-cast mode (`_session.isDualCasting`), both hands must always restart DOWN together. Any UP dispatched for one hand must be paired with an UP for the other in the same frame so both go DOWN on the next frame — otherwise the game's behavior machine exits dual-cast and fires individual casts.

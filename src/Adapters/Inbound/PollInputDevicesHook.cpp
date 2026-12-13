@@ -1,9 +1,11 @@
 #include "Adapters/Inbound/PollInputDevicesHook.h"
 
+#include "Adapters/Inbound/EngineObservers.h"
+#include "Adapters/Inbound/Observation.h"
 #include "Adapters/Outbound/SyntheticInput.h"
+#include "Application/HudController.h"
 #include "Application/InputController.h"
 #include "Application/SpellSystemController.h"
-#include "Application/HudController.h"
 #include "HookUtil.hpp"
 #include "PCH.h"
 
@@ -16,15 +18,20 @@ namespace IntegratedMagic::Inbound::PollInputDevicesHook {
             static void thunk(RE::BSTEventSource<RE::InputEvent*>* a_dispatcher, RE::InputEvent* const* a_events) {
                 if (!a_events) return;
 
+                Observe::FrameClock::BeginFrame();
                 Application::InputController::Get().ProcessAndFilter(const_cast<RE::InputEvent**>(a_events));
                 const float dt = Application::InputController::Get().GetDeltaTime();
                 const bool blocked = Application::InputController::Get().IsInputBlocked();
                 Application::SpellSystemController::Get().OnFrame(dt, blocked);
-                Application::HudController::Get().OnFrame(); 
-                RE::InputEvent* head = IntegratedMagic::detail::FlushSyntheticInput(*a_events);
+                Application::HudController::Get().OnFrame();
+                RE::InputEvent* head = IntegratedMagic::detail::FlushSyntheticInput(*a_events, blocked);
+                // Spec 020 (FR-016a): what the delivery just learned reaches the domain in the same frame.
+                Application::SpellSystemController::Get().OnDeliveryOutcomes();
 
                 if (func == 0) return;
                 RE::InputEvent* const arr[2]{head, nullptr};
+                // Actions the real events run are traced as src=real (research R7).
+                EngineObservers::RealInputDispatchScope realInput;
                 reinterpret_cast<Fn*>(func)(a_dispatcher, arr);
             }
         };

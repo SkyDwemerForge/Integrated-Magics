@@ -301,9 +301,14 @@ namespace IntegratedMagic::HUD::SlotDrawer {
                     break;
                 }
                 case Round:
-                default:
-                    dl->PathArcTo(center, r, 0.f, 2.f * kPI, 48);
+                default: {
+                    // Stop one segment short of 2*pi, as ImGui's AddCircle does: an arc to 2*pi repeats the first
+                    // point, and the closed stroke's zero-length last segment drew a notch on the right side.
+                    constexpr int kSegs = 48;
+                    constexpr float kMax = 2.f * kPI * static_cast<float>(kSegs - 1) / static_cast<float>(kSegs);
+                    dl->PathArcTo(center, r, 0.f, kMax, kSegs - 1);
                     break;
+                }
             }
         }
     }

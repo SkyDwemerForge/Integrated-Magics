@@ -3,6 +3,8 @@
 
 #include "Adapters/Inbound/EquipEventAdapter.h"
 #include "Adapters/Inbound/GameEventAdapter.h"
+#include "Adapters/Outbound/AttackDelivery.h"
+#include "Adapters/Outbound/SyntheticInput.h"
 #include "Application/InputController.h"
 #include "Application/SpellSystemController.h"
 #include "Config/ConfigAdapter.h"
@@ -224,6 +226,9 @@ namespace {
             case SKSE::MessagingInterface::kNewGame: {
                 Application::SpellSystemController::Get().ClearSpellCooldowns("new game");
                 Application::SpellSystemController::Get().ClearShoutCooldowns(Application::ShoutSyncReason::NewGame);
+                // Spec 020 (research R6): no queued attack press of the previous game reaches the new one.
+                IntegratedMagic::detail::DropQueuedAttacks();
+                IntegratedMagic::AttackDelivery::OnGameLoad();
                 // A new character starts with empty slots and no save key. Without this, the slots of the save played
                 // before carried over, and the new character's first save stored them as its own.
                 IntegratedMagic::Config::MagicConfigAdapter::Get().ClearSlots();

@@ -27,12 +27,14 @@ namespace IntegratedMagic::detail {
         }
     }
 
-    enum class DirectKind : std::uint8_t { AttackLeft, AttackRight, Shout };
+    enum class DirectKind : std::uint8_t { Attack, Shout };
 
+    // One entry of the ordered direct-action queue: an attack command, or a shout input (spec 020, research R1).
     struct DirectAction {
         DirectKind kind;
-        float value;
-        float heldSecs;
+        AttackDelivery::AttackCommand attack;  // Attack only
+        float value = 0.0f;                    // Shout only
+        float heldSecs = 0.0f;                 // Shout only
     };
 
     struct DirectState {
@@ -45,52 +47,32 @@ namespace IntegratedMagic::detail {
         return s;
     }
 
-    static void FireAttackDirect(Hand hand, float value, float heldSecs) {
-        const bool left = (hand == Hand::Left);
-        // A dropped press or release is logged, a held repeat is not (spec 007, contracts/diagnostic-log.md §3).
-        [[maybe_unused]] const bool logDrop = (value == 0.0f) || (heldSecs <= 0.0f);
-
-        auto* pc = RE::PlayerControls::GetSingleton();
-        if (!pc || !pc->attackBlockHandler) {
-            if (logDrop)
-                MAGIC_DEBUG_LOG("[Action] synthetic attack dropped: hand={} value={:.1f} reason=no handler",
-                                left ? "L" : "R", value);
-            return;
+    // The shout input's reusable event (spec 020, research R3, FR-012): created once, never freed (the game never
+    // owns it).
+    static RE::ButtonEvent* ShoutEvent() {
+        static RE::ButtonEvent* s_event = nullptr;
+        if (!s_event) {
+            s_event = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kKeyboard, ShoutUserEvent(), 0, 0.0f, 0.0f);
+            if (!s_event) return nullptr;
+            MAGIC_TRACE("input event created for=shout");
         }
-        if (!pc->attackBlockHandler->IsInputEventHandlingEnabled()) {
-            if (logDrop)
-                MAGIC_DEBUG_LOG("[Action] synthetic attack dropped: hand={} value={:.1f} reason=disabled",
-                                left ? "L" : "R", value);
-            return;
-        }
-
-        const auto& ue = left ? LeftAttackEvent() : RightAttackEvent();
-        const auto id = left ? kLeftAttackMouseId : kRightAttackMouseId;
-
-        auto* ev = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kMouse, ue, id, value, heldSecs);
-        if (!ev) return;
-        ev->next = nullptr;
-
-        if (!pc->attackBlockHandler->CanProcess(ev)) {
-            if (logDrop)
-                MAGIC_DEBUG_LOG("[Action] synthetic attack dropped: hand={} value={:.1f} reason=cannot process",
-                                left ? "L" : "R", value);
-            return;
-        }
-        pc->attackBlockHandler->ProcessButton(ev, &pc->data);
+        s_event->next = nullptr;
+        return s_event;
     }
 
     static void FireShoutDirect(float value, float heldSecs) {
         auto* pc = RE::PlayerControls::GetSingleton();
         if (!pc || !pc->shoutHandler) return;
         if (!pc->shoutHandler->IsInputEventHandlingEnabled()) {
-            MAGIC_DEBUG_LOG("[SyntheticInput] FireShoutDirect: blocked - IsInputEventHandlingEnabled=false (value={:.2f})", value);
+            MAGIC_DEBUG_LOG(
+                "[SyntheticInput] FireShoutDirect: blocked - IsInputEventHandlingEnabled=false (value={:.2f})", value);
             return;
         }
 
-        auto* ev = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kKeyboard, ShoutUserEvent(), 0, value, heldSecs);
+        auto* ev = ShoutEvent();
         if (!ev) return;
-        ev->next = nullptr;
+        ev->GetRuntimeData().value = value;
+        ev->GetRuntimeData().heldDownSecs = heldSecs;
 
         const bool canProcess = pc->shoutHandler->CanProcess(ev);
         if (value == 0.0f) {
@@ -98,22 +80,25 @@ namespace IntegratedMagic::detail {
             [[maybe_unused]] const RE::FormID selPower = (player && player->GetActorRuntimeData().selectedPower)
                                                              ? player->GetActorRuntimeData().selectedPower->GetFormID()
                                                              : 0u;
-            MAGIC_DEBUG_LOG("[SyntheticInput] FireShoutDirect: stopShout held={:.3f} canProcess={} selectedPower={:#010x}",
-                            heldSecs, canProcess, selPower);
+            MAGIC_DEBUG_LOG(
+                "[SyntheticInput] FireShoutDirect: stopShout held={:.3f} canProcess={} selectedPower={:#010x}",
+                heldSecs, canProcess, selPower);
         }
         if (canProcess) pc->shoutHandler->ProcessButton(ev, &pc->data);
     }
 
-    void DispatchAttack(Hand hand, float value, float heldSecs) {
+    void DispatchAttack(Hand hand, float value, float heldSecs, AttackDelivery::AttackOrigin origin) {
+        DirectAction entry{DirectKind::Attack, AttackDelivery::MakeCommand(hand, value, heldSecs, origin)};
         auto& st = GetDirect();
         std::scoped_lock lk(st.mutex);
-        st.pending.push_back({hand == Hand::Left ? DirectKind::AttackLeft : DirectKind::AttackRight, value, heldSecs});
+        st.pending.push_back(entry);
     }
 
     void DispatchShout(float value, float heldSecs) {
+        DirectAction entry{DirectKind::Shout, {}, value, heldSecs};
         auto& st = GetDirect();
         std::scoped_lock lk(st.mutex);
-        st.pending.push_back({DirectKind::Shout, value, heldSecs});
+        st.pending.push_back(entry);
     }
 
     struct StreamState {
@@ -161,21 +146,31 @@ namespace IntegratedMagic::detail {
         return synthHead;
     }
 
-    RE::InputEvent* FlushSyntheticInput(RE::InputEvent* head) {
+    void DropQueuedAttacks() {
+        auto& st = GetDirect();
+        std::scoped_lock lk(st.mutex);
+        [[maybe_unused]] const auto before = st.pending.size();
+        std::erase_if(st.pending, [](const DirectAction& a) {
+            return a.kind == DirectKind::Attack && a.attack.phase != AttackDelivery::AttackPhase::Release;
+        });
+        MAGIC_DEBUG_LOG("[SyntheticInput] load: {} queued attack press(es) dropped, {} entr(ies) kept",
+                        before - st.pending.size(), st.pending.size());
+    }
+
+    RE::InputEvent* FlushSyntheticInput(RE::InputEvent* head, bool menuBlocked) {
         std::vector<DirectAction> direct;
         {
             auto& st = GetDirect();
             std::scoped_lock lk(st.mutex);
             direct.swap(st.pending);
         }
-        for (const auto& a : direct) {
+        // Attack and shout inputs reach the game in enqueue order, as before spec 020 (research R1).
+        AttackDelivery::BeginDelivery(menuBlocked);
+        for (auto& a : direct) {
             switch (a.kind) {
                 using enum DirectKind;
-                case AttackLeft:
-                    FireAttackDirect(Hand::Left, a.value, a.heldSecs);
-                    break;
-                case AttackRight:
-                    FireAttackDirect(Hand::Right, a.value, a.heldSecs);
+                case Attack:
+                    AttackDelivery::Deliver(a.attack);
                     break;
                 case Shout:
                     FireShoutDirect(a.value, a.heldSecs);

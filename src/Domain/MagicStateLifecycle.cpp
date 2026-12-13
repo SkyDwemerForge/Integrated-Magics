@@ -435,6 +435,7 @@ namespace IntegratedMagic {
 
         _session.activeSlot = newSlot;
         _session.isDualCasting = false;
+        _session.pairedHands = false;
         _session.ClearDeferredRight();
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
