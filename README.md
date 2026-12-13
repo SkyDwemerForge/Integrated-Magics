@@ -57,7 +57,22 @@ All slot assignments are saved per save file and restored on load. Activation mo
 
 ---
 
-## Requirements
+## Mod requirements
+
+- [SKSE64](https://skse.silverlock.org/)
+- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444)
+- [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352) *(the settings page)*
+- **Wheeler**: its `SKSE/Plugins/wheeler/resources/icons/` and `key/` folders provide the slot type icons and the
+  hotkey hints. Integrated Magic no longer ships its own icon pack. Without Wheeler the mod still works, but it draws no
+  type icons and no hotkey hints.
+
+Because the icons come from Wheeler's folders, a Wheeler icon overhaul (for example WIO) or a custom pack restyles
+Integrated Magic's HUD too. Wheeler's per-spell custom icons (`icons_custom/`) and Integrated Magic's own
+`IntegratedMagics/resources/icons/unique/` icons still take priority over the type icons.
+
+---
+
+## Build requirements
 
 - [Visual Studio 2022](https://visualstudio.microsoft.com/) *(free Community edition)*
 - [`vcpkg`](https://github.com/microsoft/vcpkg)

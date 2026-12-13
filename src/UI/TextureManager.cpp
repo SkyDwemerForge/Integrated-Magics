@@ -46,6 +46,25 @@ namespace IntegratedMagic {
             return ToLowerAscii(path.extension().string()) == ".svg";
         }
 
+        // Wheeler's last-resort icon, used when spell_default.svg is missing too (spec 021, data-model section 2).
+        constexpr std::string_view kFallbackIconFile = "icon_default.svg";
+
+        bool IsRegularFile(const std::string& path) {
+            std::error_code ec;
+            return std::filesystem::is_regular_file(path, ec);
+        }
+
+#ifdef MAGIC_DEBUG_LOGGING
+        std::string JoinNames(std::span<const std::string_view> names) {
+            std::string out;
+            for (const auto name : names) {
+                if (!out.empty()) out += ',';
+                out += name;
+            }
+            return out;
+        }
+#endif
+
 #ifdef MAGIC_DEBUG_LOGGING
         // Logs a form's icon source when it changes (spec 016, contract section 4): once per form, and again when a
         // form moves from built-in to wheeler after its upload. Never per frame.
@@ -128,25 +147,64 @@ namespace IntegratedMagic {
     }
 
     void TextureManager::Init() {
-        if (!std::filesystem::exists(icon_dir_)) {
-            spdlog::warn("[TextureManager] Icon directory not found: {}", icon_dir_);
+        // Type icons from Wheeler's icons/ (spec 021). Names match in any case; every file is rasterized at
+        // kTypeIconPx, whatever its canvas, so third-party packs (WIO) look the same size.
+        for (auto& [_, img] : icons_) {
+            if (img.texture) img.texture->Release();
+        }
+        icons_.clear();
+        if (fallback_icon_.texture) fallback_icon_.texture->Release();
+        fallback_icon_ = {};
+
+        std::error_code ec;
+        if (!std::filesystem::is_directory(icon_dir_, ec)) {
+            spdlog::warn(
+                "[TextureManager] Wheeler icons folder not found: {} (slots without a unique or custom icon show no "
+                "icon; install Wheeler)",
+                icon_dir_);
         } else {
-            for (const auto& entry : std::filesystem::directory_iterator(icon_dir_)) {
-                const auto& path = entry.path();
-                if (path.extension() != ".svg") continue;
+            for (std::filesystem::directory_iterator it(icon_dir_, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code fileEc;
+                if (!it->is_regular_file(fileEc)) continue;
+                const auto& path = it->path();
+                if (!HasSvgExtension(path)) continue;
 
-                const std::string filename = path.filename().string();
-                auto it = filename_map_.find(filename);
-                if (it == filename_map_.end()) continue;
-
-                const auto idx = std::to_underlying(it->second);
-                Image img;
-                if (LoadSVG(path.string().c_str(), img)) {
-                    icons_[idx] = img;
+                const std::string lowerName = ToLowerAscii(path.filename().string());
+                Image* target = nullptr;
+                if (const auto m = filename_map_.find(lowerName); m != filename_map_.end()) {
+                    target = &icons_[std::to_underlying(m->second)];
+                } else if (lowerName == kFallbackIconFile) {
+                    target = &fallback_icon_;
                 } else {
-                    spdlog::error("[TextureManager] Failed to load: {}", filename);
+                    continue;
+                }
+                if (target->valid()) continue;
+
+                Image img;
+                if (LoadSVG(path.string().c_str(), img, kTypeIconPx)) {
+                    *target = std::move(img);
+                } else {
+                    spdlog::error("[TextureManager] Failed to load: {}", path.string());
                 }
             }
+
+#ifdef MAGIC_DEBUG_LOGGING
+            std::vector<std::string_view> missing;
+            for (const auto& [name, type] : filename_map_) {
+                const auto found = icons_.find(std::to_underlying(type));
+                if (found == icons_.end() || !found->second.valid()) missing.push_back(name);
+            }
+            if (!fallback_icon_.valid()) missing.push_back(kFallbackIconFile);
+            MAGIC_DEBUG_LOG("[TextureManager] type icons: {}/{} loaded from {}",
+                            filename_map_.size() + 1 - missing.size(), filename_map_.size() + 1, icon_dir_);
+            for (const auto name : missing) MAGIC_DEBUG_LOG("[TextureManager] type icon missing: {}", name);
+#endif
+        }
+
+        if (!std::filesystem::is_directory(key_icon_dir_, ec)) {
+            spdlog::warn("[TextureManager] Wheeler key icons folder not found: {} (hotkey hints are not drawn; install "
+                         "Wheeler)",
+                         key_icon_dir_);
         }
 
         LoadUniqueSpellIcons();
@@ -189,6 +247,8 @@ namespace IntegratedMagic {
             }
         };
         update(icons_);
+        UpdateImageColorGrading(fallback_icon_, wanted.tintColor, wanted.saturation, wanted.brightness,
+                                wanted.tintStrength);
         update(stable_form_icons_);
         update(legacy_formid_icons_);
         for (auto& [_, entry] : wheeler_icons_) {
@@ -574,6 +634,7 @@ namespace IntegratedMagic {
         if (auto it = icons_.find(idx); it != icons_.end() && it->second.valid()) return it->second;
         const auto defIdx = std::to_underlying(SpellIconType::spell_default);
         if (auto defIt = icons_.find(defIdx); defIt != icons_.end() && defIt->second.valid()) return defIt->second;
+        if (fallback_icon_.valid()) return fallback_icon_;
         static const Image kEmpty{};
         return kEmpty;
     }
@@ -597,9 +658,9 @@ namespace IntegratedMagic {
 
     const TextureManager::Image& TextureManager::LoadGamepadIconOnDemand(int buttonIndex, ButtonIconType type) {
         static const Image kEmpty{};
-        auto& iconMap = (type == ButtonIconType::PlayStation) ? ps_icons_ : xbox_icons_;
-        auto& nameMap = (type == ButtonIconType::PlayStation) ? ps_filename_map_ : xbox_filename_map_;
-        auto& dir = (type == ButtonIconType::PlayStation) ? ps_icon_dir_ : xbox_icon_dir_;
+        const bool ps = (type == ButtonIconType::PlayStation);
+        auto& iconMap = ps ? ps_icons_ : xbox_icons_;
+        const auto& candidates = (ps ? ps_filename_map_ : xbox_filename_map_)[static_cast<std::size_t>(buttonIndex)];
 
         const int targetSize = std::clamp(static_cast<int>(StyleConfig::Get().modifierWidgetRadius * 4.f), 16, 1024);
 
@@ -607,9 +668,9 @@ namespace IntegratedMagic {
             if (it->second.loadedSize == targetSize) return it->second.valid() ? it->second : kEmpty;
         }
 
-        for (auto const& [filename, idx] : nameMap) {
-            if (idx != buttonIndex) continue;
-            const std::string fullPath = dir + "\\" + filename;
+        // Wheeler's key/ folder is flat: Xbox and PlayStation hints sit side by side (spec 021, R3).
+        for (const auto filename : candidates) {
+            const std::string fullPath = key_icon_dir_ + "\\" + std::string{filename};
             Image img;
             if (LoadSVG(fullPath.c_str(), img, targetSize)) {
                 img.loadedSize = targetSize;
@@ -622,14 +683,17 @@ namespace IntegratedMagic {
                 iconMap[buttonIndex] = img;
                 return iconMap[buttonIndex];
             }
-
-            if (auto it = iconMap.find(buttonIndex); it != iconMap.end() && it->second.valid()) return it->second;
-            Image sentinel{};
-            sentinel.loadedSize = targetSize;
-            iconMap[buttonIndex] = sentinel;
-            return kEmpty;
+            if (IsRegularFile(fullPath)) spdlog::error("[TextureManager] Failed to load: {}", fullPath);
         }
 
+        // No candidate loaded: keep a texture of an earlier size if there is one, else cache the empty sentinel. Either
+        // way it is marked with this size, so the files are not read again until the size changes.
+        if (auto it = iconMap.find(buttonIndex); it != iconMap.end() && it->second.valid()) {
+            it->second.loadedSize = targetSize;
+            return it->second;
+        }
+        MAGIC_DEBUG_LOG("[TextureManager] hint icon missing: {} index={} tried={}", ps ? "ps" : "xbox", buttonIndex,
+                        JoinNames(candidates));
         Image sentinel{};
         sentinel.loadedSize = targetSize;
         iconMap[buttonIndex] = sentinel;
@@ -646,7 +710,7 @@ namespace IntegratedMagic {
         }
 
         auto tryLoad = [&](const std::string& filename) -> bool {
-            const std::string fullPath = kb_icon_dir_ + "\\" + filename;
+            const std::string fullPath = key_icon_dir_ + "\\" + filename;
             Image img;
             if (LoadSVG(fullPath.c_str(), img, targetSize)) {
                 img.loadedSize = targetSize;
@@ -659,6 +723,7 @@ namespace IntegratedMagic {
                 keyboard_icons_[scancode] = img;
                 return true;
             }
+            if (IsRegularFile(fullPath)) spdlog::error("[TextureManager] Failed to load: {}", fullPath);
             return false;
         };
 
@@ -666,8 +731,11 @@ namespace IntegratedMagic {
             if (idx != scancode) continue;
             if (tryLoad(filename)) return keyboard_icons_[scancode];
 
-            if (auto it = keyboard_icons_.find(scancode); it != keyboard_icons_.end() && it->second.valid())
+            if (auto it = keyboard_icons_.find(scancode); it != keyboard_icons_.end() && it->second.valid()) {
+                it->second.loadedSize = targetSize;
                 return it->second;
+            }
+            MAGIC_DEBUG_LOG("[TextureManager] hint icon missing: kb index={} tried={}", scancode, filename);
             Image sentinel{};
             sentinel.loadedSize = targetSize;
             keyboard_icons_[scancode] = sentinel;
@@ -677,6 +745,11 @@ namespace IntegratedMagic {
         const std::string hexName = std::format("{:02x}.svg", static_cast<unsigned>(scancode));
         if (tryLoad(hexName)) return keyboard_icons_[scancode];
 
+        if (auto it = keyboard_icons_.find(scancode); it != keyboard_icons_.end() && it->second.valid()) {
+            it->second.loadedSize = targetSize;
+            return it->second;
+        }
+        MAGIC_DEBUG_LOG("[TextureManager] hint icon missing: kb index={} tried={}", scancode, hexName);
         Image sentinel{};
         sentinel.loadedSize = targetSize;
         keyboard_icons_[scancode] = sentinel;
