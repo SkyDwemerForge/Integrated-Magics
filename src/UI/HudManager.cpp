@@ -16,10 +16,12 @@ namespace IntegratedMagic::HUD {
         }
         if (g_slotCount.load() == 0) return;
 
-        if (g_hudShouldDraw.load()) {
+        // The Magic Menu always shows the small HUD, whatever the visibility flags, so a quick bind is seen at once.
+        const bool inMagicMenu = g_inMagicMenu.load();
+        if (g_hudShouldDraw.load() || inMagicMenu) {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
-            const bool showSmall = (!g_softBlocked.load() || g_inMagicMenu.load()) && !g_popupOpen.load();
+            const bool showSmall = (!g_softBlocked.load() || inMagicMenu) && !g_popupOpen.load();
             if (showSmall) SlotDrawer::DrawSmallHUD(ImGui::GetIO());
             ImGui::PopStyleVar(2);
         }

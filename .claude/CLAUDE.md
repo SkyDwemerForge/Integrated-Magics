@@ -505,7 +505,7 @@ Max slots: `IntegratedMagic::Config::kMaxSlots = 64` (`include/Config/Limits.h`)
 
 `include/UI/` — all rendered via ImGui on the DXGI Present hook.
 
-**`HudManager`** — coordinator. Reads `MagicState` + slot config, builds `HudView`, delegates to drawers.
+**`HudManager`** — coordinator. Reads `MagicState` + slot config, builds `HudView`, delegates to drawers. The Magic Menu always shows the small HUD (unless the assignment popup is open), whatever the HUD visibility flags, so a quick bind is seen at once.
 
 **`HudView`** — view model: array of `SlotView` (64 slots), each with `rightSpell`, `leftSpell`, `shoutFormID`, `cooldownProgress`, `kbCodes[3]`, `gpCodes[3]`, `canCast`, `owned` (spec 018), `onCooldown`.
 
