@@ -1,11 +1,13 @@
 #pragma once
 
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "Domain/ShoutCooldowns.h"
 #include "Domain/SpellCooldowns.h"
 #include "PCH.h"
-#include "Shared/AttackEnabledResult.h"
+#include "Shared/CastSignals.h"
 #include "Shared/Hand.h"
 #include "Shared/PumpResults.h"
 #include "Shared/RestoreSnapshotPlan.h"
@@ -28,6 +30,11 @@ namespace IntegratedMagic {
 
     enum class AutoCastPhase : std::uint8_t { Idle = 0, StartRequested, Casting, WaitingChargeRelease, Done };
 
+    // Spec 020 (research R10, data-model §5): the wait of a plugin-cast hand inside StartRequested. Pressed: the press
+    // went out, waiting for its outcome or the confirmation. Blocked: refused for a passing reason, waiting for a
+    // signal. Paused: not delivered because of a menu or the pause, waiting for MenuClosed.
+    enum class StartWait : std::uint8_t { Pressed, Blocked, Paused };
+
     struct HandMode {
         IntegratedMagic::ActivationMode mode{IntegratedMagic::ActivationMode::Hold};
         bool wantAutoAttack{true};
@@ -44,18 +51,38 @@ namespace IntegratedMagic {
         bool chargeSkipped{false};
         // Skip Channeling: charge cost the game did not drain; paid when the spell fires (reset with chargeSkipped).
         float skipMagickaOwed{0.f};
+        // Spec 020 (data-model §5): the hand's press or a held repeat ran the expected action, accepted, in this
+        // attempt (reset by RequestAutoAttackStart and every HandMode reset).
+        bool actionAccepted{false};
+        // Spec 020: a release interrupted before the spell fired (the game's MagicForceEquip right after a two-hand
+        // equip). The attempt is retried once when the caster is idle (releaseRetried), and the fire event the lost
+        // release still sends afterwards is ignored (staleFireExpected). Reset by RequestAutoAttackStart and
+        // FinishHand.
+        bool releaseInterrupted{false};
+        bool releaseRetried{false};
+        bool staleFireExpected{false};
         // Spell cooldowns (spec 012, R2): the concentration spell streaming from this hand's slot (0 = no watch) and
         // the slot it was cast from. Flushed by FinishHand and by every reset (ResetHandMode), so it never outlives
         // the hand: a stream still running when the hand ends starts its cooldown there.
         std::uint32_t cooldownStreamID{0};
         int cooldownStreamSlot{-1};
-        float startRequestSecs{0.f};
-        // Time the current attempt has spent without a stable cast; restarts do not reset it (spec 005, R7).
-        float startFailSecs{0.f};
-        // Drawn activation: time spent waiting for the game's equip/draw animation, which does not count toward
-        // startFailSecs, and whether that wait is running now (spec 007, R11). Reset with startFailSecs.
-        float equipAnimGraceSecs{0.f};
-        bool equipAnimGraceActive{false};
+        // Spec 020 (research R10, R12, data-model §5): the start of the attempt.
+        StartWait startWait{StartWait::Pressed};
+        // Frame of the refusal: a signal frees a retry only if observed in a later frame.
+        std::uint64_t startRefusedFrame{0};
+        // The refusal came while the game's own equip ran: only an equip signal frees the retry.
+        bool equipHold{false};
+        // 0, or the frame from which a freed retry is sent (the freeing signal's frame + 1, so a held repeat gets one
+        // frame to start the cast first).
+        std::uint64_t startRetryFrame{0};
+        // Frame of a retry's release: its press waits for a later frame (pendingRestartNextFrame).
+        std::uint64_t restartReleaseFrame{0};
+        // Safety limits (R12). Quiet: reset by every signal; not advanced while the game holds the player, the equip
+        // or draw animation plays, or the hand is Paused. Total: never reset during the attempt.
+        float startQuietSecs{0.f};
+        float startTotalSecs{0.f};
+        // The last signal seen during the start, for the safety-limit trace only.
+        std::optional<CastSignalKind> lastStartSignal;
         float castingElapsedSecs{0.f};
         bool waitingSpellFireFinalize{false};
         float spellFireFinalizeSecs{0.f};
@@ -66,6 +93,9 @@ namespace IntegratedMagic {
         bool active{false};
         int activeSlot{-1};
         bool isDualCasting{false};
+        // Spec 020: the same spell in both hands without the dual-cast perk (two separate casts). Skip Channeling
+        // forces both charges in the same frame, so both hands release and fire together.
+        bool pairedHands{false};
         bool wasHandsDown{false};
         float activeTimeoutSecs{0.f};
 
@@ -145,7 +175,7 @@ namespace IntegratedMagic {
 
         [[nodiscard]] SlotPressAction OnSlotPressed(int slot);
         StateExitResult OnSlotReleased(int slot);
-        [[nodiscard]] AttackEnabledResult OnEquipComplete();
+        [[nodiscard]] EquipCompleteResult OnEquipComplete();
         void NotifyUnexpectedUnequip(RE::TESBoundObject* base);
 
         StateExitResult OnCastStop();
@@ -156,8 +186,6 @@ namespace IntegratedMagic {
         PumpAutomaticResult PumpAutomatic(float dt);
         PumpResult PumpAutoAttack(float dt);
         StateExitResult TryFinalizeExit();
-
-        [[nodiscard]] AttackEnabledResult NotifyAttackEnabled();
 
         bool IsActive() const noexcept { return _session.active; }
         int ActiveSlot() const noexcept { return _session.activeSlot; }
@@ -175,6 +203,16 @@ namespace IntegratedMagic {
         }
         void NotifySheatheComplete() noexcept { _restore.sheatheAnimComplete = true; }
         SpellFiredResult OnSpellFired(Hand hand);
+        // Spec 020 (US2): what became of the plugin's attack inputs. A press or held repeat of a plugin-cast hand
+        // that the game will not take (FR-016a) ends the session: the forced exit is returned. An accepted expected
+        // action marks the hand (actionAccepted). Menu and pause refusals change nothing yet (User Story 3).
+        [[nodiscard]] std::optional<StateExitResult> OnAttackOutcomes(std::span<const AttackOutcome> outcomes);
+        // Spec 020 (US3, research R10): the frame's state-change signals, first in the frame. Resets the quiet time of
+        // the starting hands, blocks a pressed hand its caster interrupted, and frees or sends the retries of blocked
+        // and paused hands. The flags describe this frame and are kept for PumpCastPhase and the interruptions:
+        // the game holds the player (R11), an equip or draw animation plays (R12), the game's own equip runs (R9).
+        [[nodiscard]] CastSignalResult OnCastSignals(std::span<const CastSignal> signals, std::uint64_t frame,
+                                                     bool heldByGame, bool equipOrDraw, bool gameEquip);
         const HandMode& LeftMode() const noexcept { return _left; }
         const HandMode& RightMode() const noexcept { return _right; }
         bool IsInSlotSetup() const noexcept { return _inSlotSetup; }
@@ -188,8 +226,8 @@ namespace IntegratedMagic {
         // Spell cooldowns (spec 012).
         // The active session's slot when `spell` is this hand's session spell; otherwise no slot (research R4).
         [[nodiscard]] std::optional<int> AttributeRelease(Hand hand, const RE::MagicItem* spell) const;
-        // A slot spell left the hand: starts its cooldown, then ends the hand when its mode would cast again.
-        StateExitResult OnSpellReleased(Hand hand, std::uint32_t spellID, int slot);
+        // A slot spell left the hand: starts its cooldown and the slot cooldown. It never ends the hand (spec 020).
+        void OnSpellReleased(std::uint32_t spellID, int slot);
         // The cooldown that ends last among the slot's own cooldown (spec 015) and its spells' cooldowns (spec 012),
         // for the gate, the HUD and the popup.
         [[nodiscard]] SlotSpellCooldownInfo SlotSpellCooldown(int slot) const;
@@ -199,7 +237,7 @@ namespace IntegratedMagic {
         void BeginCooldownStream(Hand hand, std::uint32_t spellID, int slot);
         [[nodiscard]] std::optional<std::uint32_t> CooldownStream(Hand hand) const;
         // The watched stream stopped: the release of a concentration spell.
-        StateExitResult OnCooldownStreamEnded(Hand hand);
+        void OnCooldownStreamEnded(Hand hand);
         // Spec 017 (R10): the game unequipped a weapon summoned by a bound weapon spell of the active slot; ends the
         // hand(s) that cast it, unless it is still held or the hand still holds its spell.
         StateExitResult OnBoundWeaponDismissed(RE::FormID weapon);
@@ -231,6 +269,7 @@ namespace IntegratedMagic {
             ResetHandMode(Hand::Right);
             _aa.Reset();
             _session.isDualCasting = false;
+            _session.pairedHands = false;
             _session.activeTimeoutSecs = 0.f;
             _session.modeSpellLeft = nullptr;
             _session.modeSpellRight = nullptr;
@@ -292,10 +331,9 @@ namespace IntegratedMagic {
         bool StartSpellCooldown(std::uint32_t spellID, int slot);
         // Spec 015: a two-spell slot's own cooldown, started at its first release (research R2).
         void StartSlotCooldown(int slot);
-        StateExitResult ApplyCooldownHandRule(Hand hand, std::uint32_t spellID, int slot);
         // Spec 017 (R9, R11): a hand of the session holds the weapon its bound weapon spell summoned.
         [[nodiscard]] bool IsBoundWeaponHeld() const;
-        // A watch still pending when its hand ends: start its cooldown (no hand rule) and clear it.
+        // A watch still pending when its hand ends: start its cooldown and clear it.
         void FlushCooldownStream(Hand hand);
         // Every value reset of a HandMode goes through here, so a pending stream watch is never lost (R2).
         void ResetHandMode(Hand hand) {
@@ -313,6 +351,10 @@ namespace IntegratedMagic {
         StateExitResult PumpSpellFireFinalize(float dt);
         bool RequestAutoAttackStart(Hand hand, bool clearWaitAfterEquip);
         void ConfirmAutoCastStarted(Hand hand);
+        // Spec 020: a starting hand goes to Blocked; only a signal observed after `frame` frees its retry.
+        void BlockStart(Hand hand, std::uint64_t frame, bool equipHold, std::string_view why);
+        // Spec 020: the retry of a blocked or paused hand: release now (when held), press on a later frame.
+        void RetryStart(Hand hand, bool& release);
 
         HandMode _left{};
         HandMode _right{};
@@ -323,16 +365,24 @@ namespace IntegratedMagic {
         ShoutState _shout{};
         bool _inSlotSetup{false};
 
+        // Spec 020: what OnCastSignals was told about the current frame (frame clock and game state flags).
+        struct FrameFacts {
+            std::uint64_t frame{0};
+            bool heldByGame{false};
+            bool equipOrDraw{false};
+            bool gameEquip{false};
+        };
+        FrameFacts _frameFacts{};
+
         static constexpr float kMaxActiveTimeoutSecs = 30.f;
         static constexpr float kMaxShoutStartSecs = 1.5f;
         // Spec 019: the longest wait for the left-hand draw before the deferred right spell is equipped anyway.
         static constexpr float kMaxDeferredRightEquipSecs = 1.5f;
-        // Retry bound: a plugin-cast hand with no stable cast after this long ends the session (spec 005, Q2, R7).
+        // Safety limits of a start (spec 020, research R12; replace the spec 005 retry bound and the spec 007 equip
+        // pause). Quiet time: no signal, the game not holding the player, no equip or draw animation, not Paused.
         static constexpr float kMaxCastStartSecs = 1.0f;
-        // At most this much equip/draw animation time is kept out of the retry bound (spec 007, Constitution III).
-        static constexpr float kMaxEquipAnimGraceSecs = 2.0f;
-        // Interruptions below this cast time are spurious; a cast past it is real (R7, R12).
-        static constexpr float kSpuriousInterruptWindowSecs = 0.2f;
+        // Total time of the attempt without a confirmed cast, everything included (clarification Q4).
+        static constexpr float kMaxCastStartTotalSecs = 3.0f;
     };
 
 }

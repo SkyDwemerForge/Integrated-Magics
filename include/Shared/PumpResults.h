@@ -6,6 +6,7 @@
 #include "Shared/DispatchIntents.h"
 #include "Shared/Hand.h"
 #include "Shared/RestoreSnapshotPlan.h"
+#include "Shared/StateExitResult.h"
 
 namespace IntegratedMagic {
 
@@ -24,7 +25,8 @@ namespace IntegratedMagic {
 
     struct PumpCastPhaseResult {
         bool startAttack{false};
-        bool releaseAttack{false};
+        // Spec 020: the press of a retry (origin Retry in the trace).
+        bool retryAttack{false};
         bool forceChargeComplete{false};  // single hand: controller must complete this hand's charge now
         bool chargeSkipEligible{false};   // dual cast: hand is eligible; PumpAutomatic pairs both hands
         std::optional<StopDispatchIntent> stopAttack;
@@ -53,15 +55,15 @@ namespace IntegratedMagic {
     struct CastInterruptResult {
         float finishedLeft{-1.f};
         float finishedRight{-1.f};
-        bool releaseLeft{false};
-        bool releaseRight{false};
     };
 
     struct PumpAutomaticResult {
         bool startLeftAttack{false};
         bool startRightAttack{false};
-        bool releaseLeftAttack{false};
-        bool releaseRightAttack{false};
+        // Spec 020 (data-model §6): the press of a retry, sent with origin Retry so the trace tells it from a first
+        // press.
+        bool retryLeftAttack{false};
+        bool retryRightAttack{false};
         bool forceChargeLeft{false};
         bool forceChargeRight{false};
 
@@ -77,6 +79,19 @@ namespace IntegratedMagic {
         // Spec 019: the hands are drawn; the controller equips this right spell (skip equip animation), then runs
         // OnEquipComplete and presses the hands it returns, together.
         RE::SpellItem* equipDeferredRight{nullptr};
+    };
+
+    // Spec 020 (data-model §6): a retry releases the hand now (origin Restart); its press goes on the next frame.
+    struct CastSignalResult {
+        bool releaseLeft{false};
+        bool releaseRight{false};
+        std::optional<StateExitResult> exit;
+    };
+
+    // The hands OnEquipComplete started: the controller presses them in the same frame (Constitution IV).
+    struct EquipCompleteResult {
+        bool dispatchLeft{false};
+        bool dispatchRight{false};
     };
 
 }

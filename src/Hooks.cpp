@@ -2,6 +2,7 @@
 
 #include "Adapters/Inbound/D3DInitHook.h"
 #include "Adapters/Inbound/DXGIPresentHook.h"
+#include "Adapters/Inbound/EngineObservers.h"
 #include "Adapters/Inbound/MagicCasterInterruptHook.h"
 #include "Adapters/Inbound/MagicCasterStartCastHook.h"
 #include "Adapters/Inbound/PlayerAnimGraphHook.h"
@@ -33,6 +34,8 @@ namespace IntegratedMagic::Hooks {
         Inbound::MagicCasterInterruptHook::Install();
         MAGIC_DEBUG_LOG("[Hooks] installing MagicCasterStartCastHook");
         Inbound::MagicCasterStartCastHook::Install();
+        MAGIC_DEBUG_LOG("[Hooks] installing EngineObservers");
+        Inbound::EngineObservers::Install();
 
         const auto used = trampoline.allocated_size();
         const auto cap = trampoline.capacity();

@@ -7,7 +7,6 @@
 #include "Domain/SlotOwnership.h"
 #include "Domain/State.h"
 #include "PCH.h"
-#include "Shared/AttackEnabledResult.h"
 #include "Shared/Hand.h"
 #include "Shared/InventoryType.h"
 #include "Shared/InventoryUtil.h"
@@ -70,13 +69,20 @@ namespace IntegratedMagic {
         hm.waitingChargeComplete = false;
         hm.holdFiredAndWaitingCastStop = false;
         hm.pendingRestartNextFrame = false;
-        hm.startRequestSecs = 0.f;
-        hm.startFailSecs = 0.f;
-        hm.equipAnimGraceSecs = 0.f;
-        hm.equipAnimGraceActive = false;
+        hm.startWait = StartWait::Pressed;
+        hm.startRefusedFrame = 0;
+        hm.equipHold = false;
+        hm.startRetryFrame = 0;
+        hm.restartReleaseFrame = 0;
+        hm.startQuietSecs = 0.f;
+        hm.startTotalSecs = 0.f;
+        hm.lastStartSignal.reset();
         hm.castingElapsedSecs = 0.f;
         hm.chargeSkipped = false;
         hm.skipMagickaOwed = 0.f;
+        hm.releaseInterrupted = false;
+        hm.releaseRetried = false;
+        hm.staleFireExpected = false;
         hm.autoCastPhase = AutoCastPhase::Done;
         float held = -1;
         if (_aa.Held(hand)) {
@@ -383,6 +389,8 @@ namespace IntegratedMagic {
         }
 
         if (const auto afford = ComputeSlotAffordability(slot); afford.hasSpells && !afford.canCast) {
+            MAGIC_DEBUG_LOG("[State] OnSlotPressed: slot={} press REFUSED: cannot pay cost={:.1f} magicka={:.1f}", slot,
+                            afford.totalCost, afford.available);
             if (_session.active) {
                 mergeExitIntoAction(ExitAllNow());
             }
@@ -444,9 +452,13 @@ namespace IntegratedMagic {
 #endif
 
         _session.isDualCasting = false;
+        _session.pairedHands = false;
         if (e.hasRight && e.hasLeft && e.rightID == e.leftID && e.rightSettings.autoAttack &&
-            e.leftSettings.autoAttack && GetDualCastCostMultiplier(e.player, e.rightSpell) > 2.f) {
-            _session.isDualCasting = true;
+            e.leftSettings.autoAttack) {
+            if (GetDualCastCostMultiplier(e.player, e.rightSpell) > 2.f)
+                _session.isDualCasting = true;
+            else
+                _session.pairedHands = true;
         }
 
         if (!e.hasRight) {
@@ -487,8 +499,8 @@ namespace IntegratedMagic {
 
         MAGIC_DEBUG_LOG(
             "[State] OnSlotPressed: preparing equip - hasLeft={} leftID={:#010x} hasRight={} rightID={:#010x} "
-            "isDualCasting={}",
-            e.hasLeft, e.leftID, e.hasRight, e.rightID, _session.isDualCasting);
+            "isDualCasting={} paired={}",
+            e.hasLeft, e.leftID, e.hasRight, e.rightID, _session.isDualCasting, _session.pairedHands);
 
         _inSlotSetup = true;
 
@@ -509,7 +521,7 @@ namespace IntegratedMagic {
         return action;
     }
 
-    AttackEnabledResult MagicState::OnEquipComplete() {
+    EquipCompleteResult MagicState::OnEquipComplete() {
         MAGIC_DEBUG_LOG("[State] OnEquipComplete: left(auto={} phase={}) right(auto={} phase={})", _left.autoActive,
                         static_cast<int>(_left.autoCastPhase), _right.autoActive,
                         static_cast<int>(_right.autoCastPhase));
@@ -526,7 +538,7 @@ namespace IntegratedMagic {
             return {};
         }
 
-        AttackEnabledResult result;
+        EquipCompleteResult result;
         using enum Hand;
         auto tryStart = [&](Hand hand, bool& dispatchFlag) {
             auto& hm = ModeFor(hand);

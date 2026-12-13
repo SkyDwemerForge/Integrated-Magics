@@ -5,11 +5,14 @@
 #include <format>
 #include <string>
 
+#include "Adapters/Inbound/Observation.h"
+#include "Adapters/Outbound/AttackDelivery.h"
 #include "Adapters/Outbound/EquipSlots.h"
 #include "Adapters/Outbound/MagicEquip.h"
 #include "Adapters/Outbound/RestoreEquip.h"
 #include "Adapters/Outbound/SyntheticInput.h"
 #include "Adapters/Outbound/VoiceTimer.h"
+#include "Application/CastSignalTracker.h"
 #include "Application/InputController.h"
 #include "Config/ConfigAdapter.h"
 #include "Config/Slots.h"
@@ -26,6 +29,9 @@
 namespace Application {
 
     namespace {
+        // Producer of a plugin attack input, for the trace (spec 020, data-model §1).
+        using Origin = IntegratedMagic::AttackDelivery::AttackOrigin;
+
         std::optional<IntegratedMagic::Hand> SourceToHand(RE::MagicSystem::CastingSource src) {
             using enum RE::MagicSystem::CastingSource;
             switch (src) {
@@ -78,6 +84,26 @@ namespace Application {
     }
 
     void SpellSystemController::OnFrame(float dt, bool inputBlocked) const {
+        // Spec 020: the frame's observations and signals first (contract G6), then the release build filter for the
+        // next ones (research R13; the debug build always records).
+        auto& tracker = CastSignalTracker::Get();
+        tracker.OnFrame(inputBlocked);
+        // Actions the game ran after last frame's deliveries, linked late (research R5). Before the signals: a held
+        // repeat that started the cast wins over a retry (research R10, revised decision).
+        OnDeliveryOutcomes();
+        if (!inputBlocked) {
+            // Research R10: the signals block, free and send the retries of the starting hands.
+            auto r = IntegratedMagic::MagicState::Get().OnCastSignals(
+                tracker.Signals(), IntegratedMagic::Observe::FrameClock::Frame(), tracker.IsPlayerHeldByGame(),
+                tracker.IsEquipOrDrawPlaying(), tracker.IsGameEquipRunning());
+            if (r.releaseLeft)
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, 0.1f, Origin::Restart);
+            if (r.releaseRight)
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, 0.1f, Origin::Restart);
+            if (r.exit) HandleForceExitResult(std::move(*r.exit));
+        }
+        UpdateObservationFilter();
+
         UpdateSpellCooldowns(dt);
         UpdateShoutCooldowns(dt);
         ConsumeInputExitRequests();
@@ -97,7 +123,7 @@ namespace Application {
                 }
 #endif
                 IntegratedMagic::detail::DispatchAttack(aaResult.leftAttack->hand, aaResult.leftAttack->power,
-                                                        aaResult.leftAttack->secsHeld);
+                                                        aaResult.leftAttack->secsHeld, Origin::Hold);
             }
             if (aaResult.rightAttack) {
 #ifdef MAGIC_DEBUG_LOGGING
@@ -110,7 +136,7 @@ namespace Application {
                 }
 #endif
                 IntegratedMagic::detail::DispatchAttack(aaResult.rightAttack->hand, aaResult.rightAttack->power,
-                                                        aaResult.rightAttack->secsHeld);
+                                                        aaResult.rightAttack->secsHeld, Origin::Hold);
             }
 
             if (aaResult.shout) {
@@ -130,8 +156,8 @@ namespace Application {
                     const auto eqResult = IntegratedMagic::MagicState::Get().OnEquipComplete();
                     MAGIC_DEBUG_LOG("[SpellSystem] DeferredRight: equipped -> dispatchL={} dispatchR={}",
                                     eqResult.dispatchLeft, eqResult.dispatchRight);
-                    if (eqResult.dispatchLeft) DispatchAttackPress(IntegratedMagic::Hand::Left);
-                    if (eqResult.dispatchRight) DispatchAttackPress(IntegratedMagic::Hand::Right);
+                    if (eqResult.dispatchLeft) DispatchAttackPress(IntegratedMagic::Hand::Left, Origin::Start);
+                    if (eqResult.dispatchRight) DispatchAttackPress(IntegratedMagic::Hand::Right, Origin::Start);
                 }
             }
 
@@ -144,36 +170,30 @@ namespace Application {
                 }
             }
 
-            if (autoResult.releaseLeftAttack) {
-                MAGIC_DEBUG_LOG("[FLOW] OnFrame: release Left (UP only, DOWN next frame)");
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, 0.1f);
-            }
-            if (autoResult.releaseRightAttack) {
-                MAGIC_DEBUG_LOG("[FLOW] OnFrame: release Right (UP only, DOWN next frame)");
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, 0.1f);
-            }
-
             if (autoResult.startLeftAttack) {
                 MAGIC_DEBUG_LOG("[FLOW] OnFrame: start Left (DOWN only, rising edge)");
-                DispatchAttackPress(IntegratedMagic::Hand::Left);
+                DispatchAttackPress(IntegratedMagic::Hand::Left, Origin::Start);
             }
             if (autoResult.startRightAttack) {
                 MAGIC_DEBUG_LOG("[FLOW] OnFrame: start Right (DOWN only, rising edge)");
-                DispatchAttackPress(IntegratedMagic::Hand::Right);
+                DispatchAttackPress(IntegratedMagic::Hand::Right, Origin::Start);
             }
+            // Spec 020: the press of a retry (its release went out on an earlier frame).
+            if (autoResult.retryLeftAttack) DispatchAttackPress(IntegratedMagic::Hand::Left, Origin::Retry);
+            if (autoResult.retryRightAttack) DispatchAttackPress(IntegratedMagic::Hand::Right, Origin::Retry);
 
             if (autoResult.stopLeftAttack) {
                 MAGIC_DEBUG_LOG("[FLOW] OnFrame: dispatching stopLeftAttack value=0.0 held={:.3f}",
                                 autoResult.stopLeftAttack->heldSecs);
                 IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f,
-                                                        autoResult.stopLeftAttack->heldSecs);
+                                                        autoResult.stopLeftAttack->heldSecs, Origin::Stop);
             }
 
             if (autoResult.stopRightAttack) {
                 MAGIC_DEBUG_LOG("[FLOW] OnFrame: dispatching stopRightAttack value=0.0 held={:.3f}",
                                 autoResult.stopRightAttack->heldSecs);
                 IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f,
-                                                        autoResult.stopRightAttack->heldSecs);
+                                                        autoResult.stopRightAttack->heldSecs, Origin::Stop);
             }
 
             if (autoResult.stopShout) {
@@ -188,8 +208,21 @@ namespace Application {
                 IntegratedMagic::MagicState::Get().FinalizeRestoreSnapshotPlan(autoResult.resetShoutAfterExecution);
         }
 
+        // Spec 020: again after this frame's slot events, so the observations of a session that just started (its
+        // equip) are recorded by the release build too.
+        UpdateObservationFilter();
+
         // Separate shout cooldowns (spec 013, R4): last, also in menus, before this frame's events reach the game.
         WriteVoiceTimer(std::nullopt);
+    }
+
+    void SpellSystemController::UpdateObservationFilter() const {
+        using IntegratedMagic::Hand;
+        const auto& state = IntegratedMagic::MagicState::Get();
+        const bool pluginCast =
+            state.IsActive() && (state.IsHandPluginCast(Hand::Left) || state.IsHandPluginCast(Hand::Right));
+        IntegratedMagic::Observe::ObservationQueue::SetAcceptingPlayerObservations(
+            pluginCast || IntegratedMagic::AttackDelivery::HasCommandsWaitingForAction());
     }
 
     void SpellSystemController::DispatchSlotEvents() const {
@@ -258,20 +291,21 @@ namespace Application {
                                 eqResult.dispatchLeft, eqResult.dispatchRight);
                 if (eqResult.dispatchLeft) {
                     MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: → DispatchAttack Left 1.0 (equip)");
-                    DispatchAttackPress(IntegratedMagic::Hand::Left);
+                    DispatchAttackPress(IntegratedMagic::Hand::Left, Origin::Start);
                 }
                 if (eqResult.dispatchRight) {
                     MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: → DispatchAttack Right 1.0 (equip)");
-                    DispatchAttackPress(IntegratedMagic::Hand::Right);
+                    DispatchAttackPress(IntegratedMagic::Hand::Right, Origin::Start);
                 }
             }
 
             if (action.leftAttack)
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, action.leftAttack->heldSecs);
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, action.leftAttack->heldSecs,
+                                                        Origin::Exit);
 
             if (action.rightAttack)
                 IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f,
-                                                        action.rightAttack->heldSecs);
+                                                        action.rightAttack->heldSecs, Origin::Exit);
 
             if (action.shout) IntegratedMagic::detail::DispatchShout(0.0f, action.shout->heldSecs);
         }
@@ -296,15 +330,19 @@ namespace Application {
         }
     }
 
-    void SpellSystemController::DispatchAttackPress(IntegratedMagic::Hand hand) const {
+    void SpellSystemController::DispatchAttackPress(IntegratedMagic::Hand hand, Origin origin) const {
         MAGIC_DEBUG_LOG("[SpellSystem] Press hands: hand={} {}", hand == IntegratedMagic::Hand::Left ? "L" : "R",
                         IntegratedMagic::DescribeHandsForLog(RE::PlayerCharacter::GetSingleton()));
         // The game must not see the player's own attack/block button held when the plugin presses: release it first,
         // in the same queue, so the handler gets the release before the press (R5, contract §3).
         const auto taken = InputController::Get().TakeHeldHandButtons();
-        if (taken.left) IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, *taken.left);
-        if (taken.right) IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, *taken.right);
-        IntegratedMagic::detail::DispatchAttack(hand, 1.0f, 0.0f);
+        if (taken.left)
+            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, *taken.left, Origin::Takeover);
+        if (taken.right)
+            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, *taken.right, Origin::Takeover);
+        // A MagicForceEquip before this press no longer makes the game's equip "running" (research R9).
+        CastSignalTracker::Get().NotePluginPress();
+        IntegratedMagic::detail::DispatchAttack(hand, 1.0f, 0.0f, origin);
     }
 
     void SpellSystemController::NotifyAnimEvent(std::string_view tag) const {
@@ -312,17 +350,6 @@ namespace Application {
         using enum IntegratedMagic::Hand;
         auto& state = IntegratedMagic::MagicState::Get();
 
-        if (tag == "EnableBumper"sv) {
-            const auto r = state.NotifyAttackEnabled();
-            if (r.dispatchLeft) {
-                MAGIC_DEBUG_LOG("[SpellSystem] NotifyAttackEnabled: → release Left (UP only, DOWN next frame)");
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, 0.1f);
-            }
-            if (r.dispatchRight) {
-                MAGIC_DEBUG_LOG("[SpellSystem] NotifyAttackEnabled: → release Right (UP only, DOWN next frame)");
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, 0.1f);
-            }
-        }
         if (tag == "CastStop"sv || tag == "RitualSpellOut"sv) {
             HandleExitAllResult(state.OnCastStop());
         }
@@ -350,9 +377,11 @@ namespace Application {
             if (r.magickaToDrain > 0.f)
                 IntegratedMagic::MagicAction::DrainMagicka(RE::PlayerCharacter::GetSingleton(), r.magickaToDrain);
             if (r.leftAttack)
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, r.leftAttack->heldSecs);
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, r.leftAttack->heldSecs,
+                                                        Origin::Stop);
             if (r.rightAttack)
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, r.rightAttack->heldSecs);
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, r.rightAttack->heldSecs,
+                                                        Origin::Stop);
 
             if (r.finalizeLeft) state.ScheduleSpellFireFinalize(Left);
             if (r.finalizeRight) state.ScheduleSpellFireFinalize(Right);
@@ -364,9 +393,11 @@ namespace Application {
             if (r.magickaToDrain > 0.f)
                 IntegratedMagic::MagicAction::DrainMagicka(RE::PlayerCharacter::GetSingleton(), r.magickaToDrain);
             if (r.leftAttack)
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, r.leftAttack->heldSecs);
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, r.leftAttack->heldSecs,
+                                                        Origin::Stop);
             if (r.rightAttack)
-                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, r.rightAttack->heldSecs);
+                IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, r.rightAttack->heldSecs,
+                                                        Origin::Stop);
 
             if (r.finalizeLeft) state.ScheduleSpellFireFinalize(Left);
             if (r.finalizeRight) state.ScheduleSpellFireFinalize(Right);
@@ -383,9 +414,22 @@ namespace Application {
         // Drop the stream watches first, so the exit below cannot start a cooldown that outlives the load (spec 012).
         state.DropCooldownStreams();
         HandleForceExitResult(state.ForceExit());
+        // Spec 020 (research R6): the old game's queued presses never reach the new one; releases and owed releases
+        // stay, so nothing is left held.
+        IntegratedMagic::detail::DropQueuedAttacks();
+        IntegratedMagic::AttackDelivery::OnGameLoad();
+        CastSignalTracker::Get().OnGameLoad();
         ClearSpellCooldowns("load");
         ClearShoutCooldowns(ShoutSyncReason::Load);
         InputController::Get().ResetInputState();
+    }
+
+    void SpellSystemController::OnDeliveryOutcomes() const {
+        const auto outcomes = IntegratedMagic::AttackDelivery::Outcomes();
+        if (outcomes.empty()) return;
+        auto result = IntegratedMagic::MagicState::Get().OnAttackOutcomes(outcomes);
+        IntegratedMagic::AttackDelivery::ClearOutcomes();
+        if (result) HandleForceExitResult(std::move(*result));
     }
 
     void SpellSystemController::NotifyMenuOpen(std::string_view menuName) const {
@@ -532,11 +576,11 @@ namespace Application {
         auto& state = IntegratedMagic::MagicState::Get();
 
         if (result.leftAttack) {
-            IntegratedMagic::detail::DispatchAttack(Left, 0.0f, result.leftAttack->heldSecs);
+            IntegratedMagic::detail::DispatchAttack(Left, 0.0f, result.leftAttack->heldSecs, Origin::Exit);
         }
 
         if (result.rightAttack) {
-            IntegratedMagic::detail::DispatchAttack(Right, 0.0f, result.rightAttack->heldSecs);
+            IntegratedMagic::detail::DispatchAttack(Right, 0.0f, result.rightAttack->heldSecs, Origin::Exit);
         }
 
         if (result.shout) {
@@ -561,11 +605,11 @@ namespace Application {
         auto& state = IntegratedMagic::MagicState::Get();
 
         if (result.leftAttack) {
-            IntegratedMagic::detail::DispatchAttack(Left, 0.0f, result.leftAttack->heldSecs);
+            IntegratedMagic::detail::DispatchAttack(Left, 0.0f, result.leftAttack->heldSecs, Origin::Exit);
         }
 
         if (result.rightAttack) {
-            IntegratedMagic::detail::DispatchAttack(Right, 0.0f, result.rightAttack->heldSecs);
+            IntegratedMagic::detail::DispatchAttack(Right, 0.0f, result.rightAttack->heldSecs, Origin::Exit);
         }
 
         // Spec 018 (FR-015): the shout input a forced exit released.
@@ -650,7 +694,7 @@ namespace Application {
         MAGIC_DEBUG_LOG("[Cooldown] release: hand={} spell={:#010x} type={} slot={}", HandTag(hand), id,
                         IntegratedMagic::DetectSpellType(spell) == IntegratedMagic::SpellType::Bound ? "Bound" : "Cast",
                         *slot);
-        HandleExitAllResult(state.OnSpellReleased(hand, id, *slot));
+        state.OnSpellReleased(id, *slot);
     }
 
     void SpellSystemController::ClearSpellCooldowns([[maybe_unused]] std::string_view reason) const {
@@ -708,7 +752,7 @@ namespace Application {
 
             MAGIC_DEBUG_LOG("[Cooldown] stream end: hand={} spell={:#010x} caster={}", HandTag(hand), *id,
                             caster ? static_cast<int>(caster->state.get()) : -1);
-            HandleExitAllResult(state.OnCooldownStreamEnded(hand));
+            state.OnCooldownStreamEnded(hand);
         }
     }
 
@@ -857,19 +901,15 @@ namespace Application {
                         *hand == IntegratedMagic::Hand::Left ? "Left" : "Right", spell ? spell->GetFormID() : 0u,
                         depleteEnergy);
 
+        // Spec 020 (research R10): the interruption is a signal of the next frame; before the confirmation it blocks
+        // the hand's start, and a later signal retries it.
+        CastSignalTracker::Get().AddSignal({IntegratedMagic::CastSignalKind::Interrupt, *hand, false});
+
         const auto r = IntegratedMagic::MagicState::Get().OnCasterInterrupt(*hand, spell, depleteEnergy);
-        if (r.releaseLeft) {
-            MAGIC_DEBUG_LOG("[SpellSystem] OnCastInterrupted: → release Left (UP only, DOWN next frame)");
-            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, 0.1f);
-        }
-        if (r.releaseRight) {
-            MAGIC_DEBUG_LOG("[SpellSystem] OnCastInterrupted: → release Right (UP only, DOWN next frame)");
-            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, 0.1f);
-        }
         if (r.finishedLeft != -1.f)
-            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, r.finishedLeft);
+            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, r.finishedLeft, Origin::Exit);
         if (r.finishedRight != -1.f)
-            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, r.finishedRight);
+            IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Right, 0.0f, r.finishedRight, Origin::Exit);
     }
 
 }

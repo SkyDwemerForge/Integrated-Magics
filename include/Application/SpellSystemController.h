@@ -3,6 +3,7 @@
 #include <optional>
 #include <string_view>
 
+#include "Adapters/Outbound/AttackDelivery.h"
 #include "PCH.h"
 #include "Shared/Hand.h"
 #include "Shared/StateExitResult.h"
@@ -40,6 +41,9 @@ namespace Application {
         void NotifyAnimEvent(std::string_view tag) const;
         void NotifyPlayerDeath() const;
         void NotifyLoadGame() const;
+        // Spec 020 (US2): hands the attack outcomes AttackDelivery collected to the domain and runs the forced exit a
+        // refused start returns. Called by the poll thunk right after the delivery, and by OnFrame after the drain.
+        void OnDeliveryOutcomes() const;
         void NotifyMenuOpen(std::string_view menuName) const;
         void OnConfigChanged() const;
         void NotifyForeignEquip() const;
@@ -72,7 +76,11 @@ namespace Application {
         void ConsumeInputExitRequests() const;
         // Synthetic press for a hand; first releases any attack/block button the game sees held by the player
         // (spec 005, R5).
-        void DispatchAttackPress(IntegratedMagic::Hand hand) const;
+        void DispatchAttackPress(IntegratedMagic::Hand hand,
+                                 IntegratedMagic::AttackDelivery::AttackOrigin origin) const;
+        // Spec 020 (research R13): the release build records the player's observations only while a hand is
+        // plugin-cast or a command waits for its action.
+        void UpdateObservationFilter() const;
         // Spell cooldowns (spec 012, R2, R7): the clock, the concentration stream watches and the patch-off clear.
         void UpdateSpellCooldowns(float dt) const;
         void NoteSpellRelease(IntegratedMagic::Hand hand, RE::MagicItem* spell,
