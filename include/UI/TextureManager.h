@@ -2,9 +2,11 @@
 #include <d3d11.h>
 
 #include <filesystem>
+#include <array>
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -83,20 +85,25 @@ namespace IntegratedMagic {
         };
 
         static constexpr int kWheelerIconPx = 256;
+        // Type icons from Wheeler's icons/ are rasterized at this fixed size, whatever their canvas (spec 021, R2).
+        static constexpr int kTypeIconPx = 256;
         static constexpr std::size_t kMaxIconUploadsPerFrame = 4;
 
         static bool LoadSVG(const char* path, Image& out, int targetSize = 0);
         static bool CreateTextureFromPixels(const DecodedSvg& px, Image& out);
 
         // The icon order (spec 016, FR-004): unique/ stable, unique/ legacy, then Wheeler (queued on first use).
-        // nullptr = the caller's built-in icon. `source`, when given, receives the name of the source for the logs.
+        // nullptr = the caller's type icon (GetIcon), from Wheeler's icons/ since spec 021. `source`, when given, receives the name of the source for the logs.
         static const Image* FindFormIcon(const RE::TESForm* form, const char** source = nullptr);
         static void QueueWheelerIcon(RE::FormID id);
         static void ApplyCurrentColorGrading(Image& image);
         static void UpdateImageColorGrading(Image& image, std::uint32_t tintColor, std::uint8_t saturation,
                                             std::uint8_t brightness, float tintStrength);
 
+        // Type icons from Wheeler's icons/, by SpellIconType. fallback_icon_ is its icon_default.svg, the last step of
+        // GetIcon (spec 021, data-model section 2).
         static inline std::map<std::int32_t, Image> icons_;
+        static inline Image fallback_icon_;
 
         static inline std::map<std::string, Image> stable_form_icons_;
 
@@ -115,13 +122,12 @@ namespace IntegratedMagic {
         static inline std::map<int, Image> ps_icons_;
         static inline std::map<int, Image> keyboard_icons_;
 
-        static inline std::string icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\icons)";
+        // Wheeler's resource folders (spec 021): type icons and hotkey hints. The plugin ships neither any more.
+        static inline std::string icon_dir_ = R"(.\Data\SKSE\Plugins\wheeler\resources\icons)";
+        static inline std::string key_icon_dir_ = R"(.\Data\SKSE\Plugins\wheeler\resources\key)";
         static inline std::string spell_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\icons\unique)";
         static inline std::string wheeler_icon_dir_ = R"(.\Data\SKSE\Plugins\wheeler\resources\icons_custom)";
         static inline std::string ui_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\ui)";
-        static inline std::string xbox_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\buttons\xbox)";
-        static inline std::string ps_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\buttons\ps)";
-        static inline std::string kb_icon_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\buttons\keyboard)";
 
         static std::string MakeStableFormKey(const RE::TESForm* form);
         static std::string MakeStableFormKey(std::string_view pluginName, std::uint32_t localFormID);
@@ -130,6 +136,7 @@ namespace IntegratedMagic {
         static std::string GetPluginName(const RE::TESForm* form);
         static void LoadUniqueSpellIcons();
 
+        // Keys are lower-case: Init() looks them up with the lower-cased file name, so a pack may write any case.
         static inline const std::map<std::string, SpellIconType> filename_map_ = {
             {"spell_default.svg", SpellIconType::spell_default},
             {"alteration.svg", SpellIconType::alteration},
@@ -150,43 +157,47 @@ namespace IntegratedMagic {
             {"slot_bg_empty.svg", UiTextureType::slot_bg_empty},
         };
 
-        static inline const std::map<std::string, int> xbox_filename_map_ = {
-            {"XboxSeriesX_Dpad_Up.svg", 0},
-            {"XboxSeriesX_Dpad_Down.svg", 1},
-            {"XboxSeriesX_Dpad_Left.svg", 2},
-            {"XboxSeriesX_Dpad_Right.svg", 3},
-            {"XboxSeriesX_Menu.svg", 4},
-            {"XboxSeriesX_View.svg", 5},
-            {"XboxSeriesX_Left_Stick_Click.svg", 6},
-            {"XboxSeriesX_Right_Stick_Click.svg", 7},
-            {"XboxSeriesX_LB.svg", 8},
-            {"XboxSeriesX_RB.svg", 9},
-            {"XboxSeriesX_A.svg", 10},
-            {"XboxSeriesX_B.svg", 11},
-            {"XboxSeriesX_X.svg", 12},
-            {"XboxSeriesX_Y.svg", 13},
-            {"XboxSeriesX_LT.svg", 14},
-            {"XboxSeriesX_RT.svg", 15},
-        };
+        // Gamepad hint files in Wheeler's key/, by button index (0-15), each with its candidate names in order.
+        // Wheeler ships the Xbox RT as XboxSeriesX_RTsvg.svg; the correct name is tried first (spec 021, R3).
+        using HintCandidates = std::array<std::vector<std::string_view>, kGamepadButtonCount>;
 
-        static inline const std::map<std::string, int> ps_filename_map_ = {
-            {"PS5_Dpad_Up.svg", 0},
-            {"PS5_Dpad_Down.svg", 1},
-            {"PS5_Dpad_Left.svg", 2},
-            {"PS5_Dpad_Right.svg", 3},
-            {"PS5_Options_Alt.svg", 4},
-            {"PS5_Share_Alt.svg", 5},
-            {"PS5_Left_Stick_Click.svg", 6},
-            {"PS5_Right_Stick_Click.svg", 7},
-            {"PS5_L1.svg", 8},
-            {"PS5_R1.svg", 9},
-            {"PS5_Cross.svg", 10},
-            {"PS5_Circle.svg", 11},
-            {"PS5_Square.svg", 12},
-            {"PS5_Triangle.svg", 13},
-            {"PS5_L2.svg", 14},
-            {"PS5_R2.svg", 15},
-        };
+        static inline const HintCandidates xbox_filename_map_ = {{
+            {"XboxSeriesX_Dpad_Up.svg"},
+            {"XboxSeriesX_Dpad_Down.svg"},
+            {"XboxSeriesX_Dpad_Left.svg"},
+            {"XboxSeriesX_Dpad_Right.svg"},
+            {"XboxSeriesX_Menu.svg"},
+            {"XboxSeriesX_View.svg"},
+            {"XboxSeriesX_Left_Stick_Click.svg"},
+            {"XboxSeriesX_Right_Stick_Click.svg"},
+            {"XboxSeriesX_LB.svg"},
+            {"XboxSeriesX_RB.svg"},
+            {"XboxSeriesX_A.svg"},
+            {"XboxSeriesX_B.svg"},
+            {"XboxSeriesX_X.svg"},
+            {"XboxSeriesX_Y.svg"},
+            {"XboxSeriesX_LT.svg"},
+            {"XboxSeriesX_RT.svg", "XboxSeriesX_RTsvg.svg"},
+        }};
+
+        static inline const HintCandidates ps_filename_map_ = {{
+            {"PS5_Dpad_Up.svg"},
+            {"PS5_Dpad_Down.svg"},
+            {"PS5_Dpad_Left.svg"},
+            {"PS5_Dpad_Right.svg"},
+            {"PS5_Options_Alt.svg"},
+            {"PS5_Share_Alt.svg"},
+            {"PS5_Left_Stick_Click.svg"},
+            {"PS5_Right_Stick_Click.svg"},
+            {"PS5_L1.svg"},
+            {"PS5_R1.svg"},
+            {"PS5_Cross.svg"},
+            {"PS5_Circle.svg"},
+            {"PS5_Square.svg"},
+            {"PS5_Triangle.svg"},
+            {"PS5_L2.svg"},
+            {"PS5_R2.svg"},
+        }};
 
         static inline const std::map<std::string, int> kb_named_map_ = {
 
