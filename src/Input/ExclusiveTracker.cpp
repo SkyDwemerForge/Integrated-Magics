@@ -218,6 +218,19 @@ namespace Input::detail {
                 return rawNow;
             }
 
+            // The press that turned the slot off does nothing more while its combo stays held; once the combo is
+            // released the next press is a new one. Cleared from the key state, not from the release event: a tap
+            // accepted at its release had that event filtered before the flag was set, and the stale flag then cut
+            // every later hold of the slot after one frame (equip, restore, equip... while held).
+            if (excl.deactivatedThisPress[s]) {
+                DiscardExclusivePending(s, excl, replay, retained, deferred);
+                if (rawNow) return false;
+                excl.deactivatedThisPress[s] = false;
+                MAGIC_DEBUG_LOG("[Input] ComputeAcceptedExclusive: slot={} deactivating press released -> flag cleared",
+                                slot);
+                return false;
+            }
+
             if (HasExclusivePending(s, excl)) {
                 const auto src = excl.pendingSrc[s];
                 const bool stillDown = (src == PendingSrc::Kb) ? kbNow : gpNow;
@@ -412,6 +425,7 @@ namespace Input::detail {
             }
             excl.prevRawKbDown[s] = kbNow;
             excl.prevRawGpDown[s] = gpNow;
+            if (!rawNow) excl.deactivatedThisPress[s] = false;
             DiscardExclusivePending(s, excl, replay, retained, deferred);
             return rawNow;
         }
