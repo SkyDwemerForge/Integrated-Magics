@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -25,6 +26,16 @@ namespace IntegratedMagic::IconDecodeWorker {
             return *s;
         }
 
+        bool ReadFileBytes(const std::string& path, std::vector<std::uint8_t>& out) {
+            std::ifstream f(path, std::ios::binary | std::ios::ate);
+            if (!f) return false;
+            const auto size = f.tellg();
+            if (size <= 0) return false;
+            out.resize(static_cast<std::size_t>(size));
+            f.seekg(0);
+            return static_cast<bool>(f.read(reinterpret_cast<char*>(out.data()), size));
+        }
+
         void WorkerLoop() {
             State& s = GetState();
             for (;;) {
@@ -39,8 +50,13 @@ namespace IntegratedMagic::IconDecodeWorker {
                 Result result;
                 result.formID = request.formID;
                 result.path = std::move(request.path);
+                result.kind = request.kind;
+                result.groupStem = std::move(request.groupStem);
                 const auto t0 = std::chrono::steady_clock::now();
-                result.ok = DecodeSvgFile(result.path.c_str(), request.targetPx, result.image);
+                if (result.kind == RequestKind::RawFile || result.kind == RequestKind::FontFile)
+                    result.ok = ReadFileBytes(result.path, result.bytes);
+                else
+                    result.ok = DecodeSvgFile(result.path.c_str(), request.targetPx, result.image);
                 result.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
                 std::lock_guard lock(s.mutex);

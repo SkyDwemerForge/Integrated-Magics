@@ -40,12 +40,14 @@ namespace IntegratedMagic::Config {
 
         SlotBinding GetSlotBinding(int slot) const override;
         SlotBinding GetHudToggleBinding() const override;
-        int ModifierKbPosition() const override;
-        int ModifierGpPosition() const override;
+        Modifiers ModifierKb() const override;
+        Modifiers ModifierGp() const override;
         bool RequireExclusiveHotkey() const override;
         bool PressBothAtSame() const override;
+        bool RequireWeaponDrawn() const override;
 
         bool FlagSet(HudVisibilityFlag f) const override;
+        std::string Language() const override;
 
         bool SkipEquipAnimation() const override;
         bool SkipEquipAnimationOnReturn() const override;

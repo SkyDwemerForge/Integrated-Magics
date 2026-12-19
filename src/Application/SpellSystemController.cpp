@@ -1,5 +1,7 @@
 #include "Application/SpellSystemController.h"
 
+#include "Application/PresetController.h"
+
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -107,6 +109,9 @@ namespace Application {
         UpdateSpellCooldowns(dt);
         UpdateShoutCooldowns(dt);
         ConsumeInputExitRequests();
+        // Spec 022 (research R9): a queued preset applies here, after its forced exit and restore; auto-switch samples
+        // the stance. Before the slot events, so a slot pressed this frame reads the new setup.
+        PresetController::Get().OnFrame(dt);
         DispatchSlotEvents();
 
         if (!inputBlocked) {
@@ -594,6 +599,10 @@ namespace Application {
         if (result.finalizeAfterController) {
             state.FinalizeRestoreSnapshotPlan();
         }
+    }
+
+    void SpellSystemController::ForceExitSession() const {
+        HandleForceExitResult(IntegratedMagic::MagicState::Get().ForceExit());
     }
 
     void SpellSystemController::HandleForceExitResult(IntegratedMagic::StateExitResult result) const {

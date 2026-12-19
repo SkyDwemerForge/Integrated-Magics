@@ -45,6 +45,64 @@ For Hold and Automatic modes, the mod can automatically fire the attack input af
 
 All slot assignments are saved per save file and restored on load. Activation mode settings (Hold/Press/Automatic and auto-attack preference) are stored per spell FormID and persist globally across saves.
 
+#### 🔑 Modifier keys (1.8.0)
+
+Up to four modifier keys per device (keyboard and gamepad), each over a range of slots or the whole HUD. A slot in a
+modifier's range fires only with that modifier held, and a slot outside it does not fire while it is held, so the same
+key can drive one slot alone and another with a modifier. Ranges may overlap. In the Controls tab, **M** on a slot row
+makes that row's key a modifier and opens the range picker; the **Modifiers** entry lists, re-ranges and clears them.
+Older `KeyboardPosition` / `GamepadPosition` settings are migrated once, as a whole-HUD modifier.
+
+#### 📦 Presets and auto-switch (1.8.0)
+
+The Presets tab saves the whole setup under a name: slot count, hotkeys, modifiers, HUD layout, visual theme, slot
+spells and their cast settings. Presets are plain JSON files in `SKSE/Plugins/IntegratedMagics/Presets/`. You can
+preview a preset as the HUD would draw it, import it (an active slot ends and your gear comes back first), overwrite or
+delete it. Spells from plugins you do not have are skipped and counted; the icons you chose are kept.
+
+A preset can switch in by itself when you enter a stance: unarmed, dual wield, sword and shield, weapon and spell, two
+spells, bow, two-handed, staff (each also while sneaking), weapons sheathed, werewolf or vampire lord. The stance is
+checked twice a second, never in a menu and never while a slot is active, and only the gameplay part (not the theme)
+is applied.
+
+#### 🖼️ Custom icons (1.8.0)
+
+The Icons tab lists your character's spells, powers and shouts and lets you pick any type icon or any icon from an
+atlas for each of them. Atlases are DDS files with a CSV of icon names and UV rectangles, placed in
+`SKSE/Plugins/IntegratedMagics/resources/icons/atlas/` (`<name>.dds` + `<name>.csv`); a group's texture loads the first
+time it is used. The choice shows on the HUD, in the popup and in preset previews.
+
+#### 🎨 HUD extras (1.8.0)
+
+- Extra horizontal and vertical spacing between slots.
+- The popup can follow the HUD's layout ("Follow HUD").
+- An option to draw two-spell slots as a 2×2 grid: both spell icons on top, their type icons below.
+- A lock mark over each spell, power or shout the character does not have.
+- Mouse side buttons M4 and M5 show as keycaps (two Wheeler-style keycap images ship with the mod in
+  `SKSE/Plugins/wheeler/resources/key/`); any key without an image is drawn as its name.
+
+#### 🛡️ "Require weapon drawn" patch (1.8.0)
+
+An optional patch in the Patches tab: slot hotkeys work only while your weapons are drawn or being drawn. With weapons
+sheathed every key reaches the game as usual. A slot already running is never cut by it.
+
+#### 🌐 Languages (1.9.0)
+
+Pick the mod's language in the **General** tab: English, Português and 简体中文 ship with the mod, and the text changes
+at once. Each language is one JSON file in `SKSE/Plugins/IntegratedMagics/resources/languages/`; drop in a new file and
+it is listed by its own name. A language can name its own font, which the HUD and popup use with every character its
+text needs.
+
+- **Add a language**: copy `en.json`, set `"language"` (and `"font"` if needed), translate the values. The folder's
+  `README.md` has the rules; `python tools/strings_to_language_json.py --check en.json <yours>.json` checks a
+  translation.
+- **Chinese**: put `NotoSansSC-Regular.ttf` (Google Fonts, SIL Open Font License) in
+  `Data/SKSE/Plugins/IntegratedMagics/resources/fonts/`, next to the HUD font. The HUD keeps FuturaStd-Book for Latin
+  text and takes only the Chinese characters from Noto. For the settings page, also turn on the Chinese glyph language in SKSE Menu Framework's settings. The Icons tab search accepts
+  pinyin initials.
+- **Old strings file**: `IntegratedMagic_Strings.txt` is no longer read. Convert one with
+  `python tools/strings_to_language_json.py <in.txt> <out.json> --name "<language name>"`.
+
 ---
 
 ## How it works (brief)
@@ -134,6 +192,16 @@ Built with [CommonLibSSE NG](https://github.com/alandtse/CommonLibVR) — suppor
 | Skyrim SE | ✅ |
 | Skyrim AE | ✅ |
 | Skyrim GOG | Not tested |
+
+---
+
+## Credits
+
+The 1.8.0 features (modifier keys with ranges, presets and auto-switch, custom and atlas icons, the "Require weapon
+drawn" patch, the HUD extras, the M4/M5 keycaps, pinyin search and the Simplified Chinese strings) come from a personal
+fork of Integrated Magic by its author (Git author "IntegratedMagic Dev"), re-implemented on top of 1.7.2. The fork
+commits taken are `db23bae` (the feature set), `8e53b4f`, `13e6455`, `5502fff`, `9ceef1e`, `aa1c2b3` and `805b993`
+(their fixes and the M4/M5 keycaps); `1fb99fd` (the fork notes) describes them. Thank you!
 
 ---
 

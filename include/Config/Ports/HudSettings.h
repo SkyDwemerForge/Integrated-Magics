@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 namespace IntegratedMagic::Config {
 
@@ -17,5 +18,7 @@ namespace IntegratedMagic::Config {
 
         [[nodiscard]] virtual bool FlagSet(HudVisibilityFlag f) const = 0;
         [[nodiscard]] virtual int SlotCount() const = 0;
+        // The saved language id, [General] Language (spec 023).
+        [[nodiscard]] virtual std::string Language() const = 0;
     };
 }

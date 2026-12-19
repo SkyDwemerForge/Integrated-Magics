@@ -39,7 +39,10 @@ namespace Application {
 
         [[nodiscard]] std::optional<int> GetDownSlotForSelection() const;
         [[nodiscard]] bool IsSlotHotkeyDown(int slot) const;
+        // Any configured modifier of either device is held.
         [[nodiscard]] bool IsModifierHeld();
+        // The slot's gating modifiers are all held and no foreign one is, on either device (HUD scale and labels).
+        [[nodiscard]] bool IsSlotModifierDown(int slot) const;
         [[nodiscard]] bool ConsumeHudToggle() const;
         // Quick bind in the Magic Menu: the slots to assign this frame, longest hotkey first (spec 008, R13). Call it
         // every frame, with `active` false outside the Magic Menu or with the wheel open.
@@ -71,9 +74,11 @@ namespace Application {
 
         bool m_prevBlocked{false};
         bool m_prevInMagicMenu{false};
+        bool m_prevSlotsGated{false};  // Require weapon drawn gate of the last frame (spec 022)
         bool m_cacheInitialized{false};
-        int m_modifierKbCode{-1};
-        int m_modifierGpCode{-1};
+        // Every configured modifier code of each device (spec 022), -1 padded.
+        Input::ModifierCodes m_modifierKbCodes{-1, -1, -1, -1};
+        Input::ModifierCodes m_modifierGpCodes{-1, -1, -1, -1};
         Input::KeyStateStore m_keys{};
         Input::SlotEdgeStore m_slots{};
         Input::ExclusiveStore m_exclusive{};

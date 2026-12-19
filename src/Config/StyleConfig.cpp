@@ -56,10 +56,13 @@ namespace IntegratedMagic {
             return def;
         }
 
-        HudLayoutType GetLayout(const CSimpleIniA& ini, const char* section, const char* key, HudLayoutType def) {
+        // `allowFollow`: [Popup] Layout only; a HUD layout read as Follow is Circular (spec 022).
+        HudLayoutType GetLayout(const CSimpleIniA& ini, const char* section, const char* key, HudLayoutType def,
+                                bool allowFollow = false) {
             const char* v = ini.GetValue(section, key, nullptr);
             if (!v) return def;
             const std::string s{v};
+            if (s == "Follow" || s == "4") return allowFollow ? HudLayoutType::Follow : HudLayoutType::Circular;
             if (s == "Circular" || s == "0") return HudLayoutType::Circular;
             if (s == "Horizontal" || s == "1") return HudLayoutType::Horizontal;
             if (s == "Vertical" || s == "2") return HudLayoutType::Vertical;
@@ -122,18 +125,48 @@ namespace IntegratedMagic {
         }
     }
 
-    void StyleConfig::Load() {
-        constexpr const char* kPath = R"(.\Data\SKSE\Plugins\IntegratedMagics\styles.ini)";
-        auto& shape = slotShape;
-        auto& verts = slotShape.vertices;
+    struct StyleIniView {
+        const CSimpleIniA& ini;
+    };
 
+    std::filesystem::path StyleConfig::IniPath() {
+        return std::filesystem::path{R"(.\Data\SKSE\Plugins\IntegratedMagics\styles.ini)"};
+    }
+
+    void StyleConfig::Load() {
         CSimpleIniA ini;
         ini.SetUnicode();
-        const SI_Error rc = ini.LoadFile(kPath);
+        const SI_Error rc = ini.LoadFile(IniPath().string().c_str());
         if (rc < 0) {
             spdlog::info("[StyleConfig] styles.ini não encontrado — usando defaults.");
             return;
         }
+        ApplyIni(StyleIniView{ini});
+        spdlog::info("[StyleConfig] styles.ini carregado.");
+    }
+
+    void StyleConfig::ApplyIniText(std::string_view text) {
+        CSimpleIniA ini;
+        ini.SetUnicode();
+        if (ini.LoadData(text.data(), text.size()) < 0) {
+            spdlog::warn("[StyleConfig] theme text could not be parsed -> not applied");
+            return;
+        }
+        Get().ApplyIni(StyleIniView{ini});
+    }
+
+    StyleConfig StyleConfig::FromIniText(std::string_view text) {
+        StyleConfig copy = Get();
+        CSimpleIniA ini;
+        ini.SetUnicode();
+        if (!text.empty() && ini.LoadData(text.data(), text.size()) >= 0) copy.ApplyIni(StyleIniView{ini});
+        return copy;
+    }
+
+    void StyleConfig::ApplyIni(const StyleIniView& view) {
+        const CSimpleIniA& ini = view.ini;
+        auto& shape = slotShape;
+        auto& verts = slotShape.vertices;
 
         font.path = ini.GetValue("Font", "Path", R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\font)");
         font.size = static_cast<float>(ini.GetDoubleValue("Font", "Size", 28.0));
@@ -166,7 +199,7 @@ namespace IntegratedMagic {
         slotRadius = GetFloat(ini, "HUD", "SlotRadius", slotRadius);
         popupSlotRadius = GetFloat(ini, "Popup", "SlotRadius", popupSlotRadius);
         popupSlotGap = GetFloat(ini, "Popup", "SlotGap", popupSlotGap);
-        popupLayout = GetLayout(ini, "Popup", "Layout", popupLayout);
+        popupLayout = GetLayout(ini, "Popup", "Layout", popupLayout, true);
         popupOffsetX = GetFloat(ini, "Popup", "OffsetX", popupOffsetX);
         popupOffsetY = GetFloat(ini, "Popup", "OffsetY", popupOffsetY);
         modeWidgetW = GetFloat(ini, "Popup", "ModeWidgetWidth", modeWidgetW);
@@ -186,6 +219,9 @@ namespace IntegratedMagic {
         hudLayout = GetLayout(ini, "HUD", "Layout", hudLayout);
         slotSpacing = GetFloat(ini, "HUD", "SlotSpacing", slotSpacing);
         gridColumns = static_cast<int>(GetFloat(ini, "HUD", "GridColumns", static_cast<float>(gridColumns)));
+        slotSpacingX = NormalizeSlotSpacingExtra(GetFloat(ini, "HUD", "SlotSpacingX", slotSpacingX));
+        slotSpacingY = NormalizeSlotSpacingExtra(GetFloat(ini, "HUD", "SlotSpacingY", slotSpacingY));
+        twoSpellGrid = ini.GetBoolValue("HUD", "TwoSpellGrid", twoSpellGrid);
 
         {
             const char* v = ini.GetValue("HUD", "UseTextureForSlotBg", nullptr);
@@ -316,12 +352,11 @@ namespace IntegratedMagic {
         glowRadius = GetFloat(ini, "Glow", "Radius", glowRadius);
         glowIntensity = GetFloat(ini, "Glow", "Intensity", glowIntensity);
         pulseSpeed = GetFloat(ini, "Glow", "PulseSpeed", pulseSpeed);
-
-        spdlog::info("[StyleConfig] styles.ini carregado.");
     }
 
     void StyleConfig::Save() {
-        constexpr const char* kPath = R"(.\Data\SKSE\Plugins\IntegratedMagics\styles.ini)";
+        const std::string path = IniPath().string();
+        const char* kPath = path.c_str();
         auto& verts = slotShape.vertices;
 
         CSimpleIniA ini;
@@ -350,7 +385,7 @@ namespace IntegratedMagic {
 
         static const char* kAnchorNames[] = {"TopLeft",     "TopCenter",  "TopRight",     "MiddleLeft", "Center",
                                              "MiddleRight", "BottomLeft", "BottomCenter", "BottomRight"};
-        static const char* kLayoutNames[] = {"Circular", "Horizontal", "Vertical", "Grid"};
+        static const char* kLayoutNames[] = {"Circular", "Horizontal", "Vertical", "Grid", "Follow"};
         static const char* kButtonIconTypeNames[] = {"Keyboard", "PlayStation", "Xbox"};
         static const char* kButtonLabelVisibilityNames[] = {"Never", "Always", "OnModifier"};
         static const char* kButtonLabelCornerNames[] = {"Top",  "Right",        "Bottom",
@@ -385,6 +420,9 @@ namespace IntegratedMagic {
         ini.SetValue("HUD", "Layout", kLayoutNames[static_cast<int>(hudLayout)]);
         setFloat("HUD", "SlotSpacing", slotSpacing);
         setInt("HUD", "GridColumns", gridColumns);
+        setFloat("HUD", "SlotSpacingX", slotSpacingX);
+        setFloat("HUD", "SlotSpacingY", slotSpacingY);
+        setBool("HUD", "TwoSpellGrid", twoSpellGrid);
         setBool("HUD", "UseTextureForSlotBg", useTextureForSlotBg);
         setBool("HUD", "ShowSpellNames", showSpellNamesInHud);
         ini.SetValue("HUD", "SpellNamePosition", kButtonLabelCornerNames[static_cast<int>(spellNamePosition)]);

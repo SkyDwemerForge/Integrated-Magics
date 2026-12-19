@@ -2,16 +2,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 
+#include "Config/Limits.h"
 #include "Config/StyleConfig.h"
 
 namespace IntegratedMagic {
     class SlotAnimator {
     public:
-        static constexpr int kMaxSlots = 8;
+        static constexpr int kMaxSlots = static_cast<int>(Config::kMaxSlots);
 
-        static void Update(int n, int activeSlot, bool modifierHeld, HudLayoutType layout = HudLayoutType::Circular,
-                           int gridColumns = 2) {
+        // `modifierMask`: bit i set = slot i's modifiers are held, so it grows to slotModifierScale (spec 022).
+        static void Update(int n, int activeSlot, std::uint64_t modifierMask,
+                           HudLayoutType layout = HudLayoutType::Circular, int gridColumns = 2) {
             const float dt = ComputeDeltaTime();
             const auto& st = StyleConfig::Get();
             const float expandSpeed = st.slotExpandTime > 0.f ? 1.f / st.slotExpandTime : 9999.f;
@@ -54,6 +57,7 @@ namespace IntegratedMagic {
 
             for (int i = 0; i < kMaxSlots; ++i) {
                 float target = 1.f;
+                const bool modifierHeld = (modifierMask >> static_cast<unsigned>(i)) & 1ull;
 
                 if (i < n) {
                     if (hasActive && i == activeSlot) {

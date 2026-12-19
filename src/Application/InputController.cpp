@@ -2,10 +2,12 @@
 
 #include <xinput.h>
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
 #include "Adapters/Outbound/SyntheticInput.h"
+#include "Config/ConfigAdapter.h"
 #include "Domain/State.h"
 #include "Input/ExclusiveTracker.h"
 #include "Input/HotkeyMatcher.h"
@@ -29,6 +31,21 @@ namespace Application {
             f.mayCancel = (f.pluginCastLeft || f.pluginCastRight) && !ms.IsPressMode();
             return f;
         }
+
+        // Require weapon drawn (spec 022, slice S3): slots activate only while the weapons are drawn or being drawn.
+        // A running session is never gated, so its release and exits stay as they are.
+        bool ComputeWeaponDrawnGate(bool spellSystemActive, int& weaponState) {
+            weaponState = -1;
+            if (spellSystemActive || !IntegratedMagic::Config::MagicConfigAdapter::Get().RequireWeaponDrawn())
+                return false;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            const auto* state = player ? player->AsActorState() : nullptr;
+            if (!state) return false;
+            const auto ws = state->GetWeaponState();
+            weaponState = static_cast<int>(std::to_underlying(ws));
+            using enum RE::WEAPON_STATE;
+            return ws != kDrawn && ws != kWantToDraw && ws != kDrawing;
+        }
     }
 
     InputController& InputController::Get() {
@@ -41,13 +58,13 @@ namespace Application {
 
         if (!m_cacheInitialized) {
             Input::detail::LoadHotkeyCache_FromConfig(m_hotkeys, m_slots);
-            Input::detail::LoadModifierBinding_FromConfig(m_modifierKbCode, m_modifierGpCode);
+            Input::detail::LoadModifierCodes_FromConfig(m_modifierKbCodes, m_modifierGpCodes);
             m_cacheInitialized = true;
         }
 
         if (Input::detail::ConsumeHotkeyReloadRequest()) {
             Input::detail::LoadHotkeyCache_FromConfig(m_hotkeys, m_slots);
-            Input::detail::LoadModifierBinding_FromConfig(m_modifierKbCode, m_modifierGpCode);
+            Input::detail::LoadModifierCodes_FromConfig(m_modifierKbCodes, m_modifierGpCodes);
             Input::detail::ResetExclusiveState(m_slots, m_exclusive, m_replay, m_retained, m_deferred);
             Input::detail::ClearMagicMenuHold(m_menuHold, "reset");
             Input::detail::ResetQuickBind(m_quickBind);
@@ -90,6 +107,20 @@ namespace Application {
         }
         m_prevBlocked = blocked;
 
+        int weaponState = -1;
+        const bool slotsGated = ComputeWeaponDrawnGate(spellSystemActive, weaponState);
+        if (slotsGated != m_prevSlotsGated) {
+            MAGIC_DEBUG_LOG("[Input] WeaponDrawnGate: {} (weaponState={})", slotsGated ? "on" : "off", weaponState);
+            // Nothing stays held back once slots cannot fire: the keys go to the game (as when a menu blocks input).
+            if (slotsGated && !blocked) {
+                const int n = m_slots.ActiveSlots();
+                for (int slot = 0; slot < n; ++slot)
+                    Input::detail::DiscardExclusivePending(static_cast<std::size_t>(slot), m_exclusive, m_replay,
+                                                           m_retained, m_deferred);
+            }
+        }
+        m_prevSlotsGated = slotsGated;
+
         const auto buttonResult = Input::detail::ProcessButtonEvents(a_evns, CaptureState::Get(), wantCapture, m_keys);
 
         if (buttonResult.forceExit) {
@@ -97,7 +128,8 @@ namespace Application {
         }
         Input::detail::UpdateHudToggleState(m_hotkeys, m_keys);
 
-        Input::detail::UpdateSlotsIfAllowed(blocked, dt, m_slots, m_exclusive, m_hotkeys, m_keys, m_retained,
+        // Gated: no slot edge (the masks are drained as in a menu), and every event reaches the game (no FilterEvents).
+        Input::detail::UpdateSlotsIfAllowed(blocked || slotsGated, dt, m_slots, m_exclusive, m_hotkeys, m_keys, m_retained,
                                             m_deferred, m_replay, spellSystemActive, activeSlot);
 
         const auto replayResult = Input::detail::DrainOneDeferredReplayEvent(m_replay, m_deferred);
@@ -121,7 +153,7 @@ namespace Application {
             Input::detail::ClearMagicMenuHold(m_menuHold, "reset");
         }
 
-        if (!blocked)
+        if (!blocked && !slotsGated)
             Input::detail::FilterEvents(a_evns, m_keys, m_slots, m_hotkeys, m_exclusive, m_replay, m_retained,
                                         m_handButtons, m_handFlags);
 
@@ -145,7 +177,7 @@ namespace Application {
 
     void InputController::OnConfigChanged() {
         Input::detail::LoadHotkeyCache_FromConfig(m_hotkeys, m_slots);
-        Input::detail::LoadModifierBinding_FromConfig(m_modifierKbCode, m_modifierGpCode);
+        Input::detail::LoadModifierCodes_FromConfig(m_modifierKbCodes, m_modifierGpCodes);
         Input::detail::ResetExclusiveState(m_slots, m_exclusive, m_replay, m_retained, m_deferred);
         Input::detail::ClearMagicMenuHold(m_menuHold, "reset");
         Input::detail::ResetQuickBind(m_quickBind);
@@ -217,13 +249,26 @@ namespace Application {
     }
 
     bool InputController::IsModifierHeld() {
-        if (m_modifierKbCode >= 0 && m_modifierKbCode < kMaxCode &&
-            m_keys.kbDown[static_cast<std::size_t>(m_modifierKbCode)].load(std::memory_order_relaxed))
-            return true;
-        if (m_modifierGpCode >= 0 && m_modifierGpCode < kMaxCode &&
-            m_keys.gpDown[static_cast<std::size_t>(m_modifierGpCode)].load(std::memory_order_relaxed))
-            return true;
-        return false;
+        return Input::detail::FirstHeldCode(m_modifierKbCodes, m_keys.kbDown) >= 0 ||
+               Input::detail::FirstHeldCode(m_modifierGpCodes, m_keys.gpDown) >= 0;
+    }
+
+    bool InputController::IsSlotModifierDown(int slot) const {
+        if (slot < 0 || slot >= m_slots.ActiveSlots()) return false;
+        const auto& hk = m_hotkeys.slots[static_cast<std::size_t>(slot)];
+        // On one device: the slot has a gating modifier, all of them are held, and no foreign one is (spec 022, R4).
+        const auto deviceDown = [](const Input::Combo& combo, const Input::ModifierCodes& all,
+                                   const Input::ModifierCodes& frozenBy, const auto& down) {
+            bool anyGating = false;
+            for (const int code : combo) {
+                if (code < 0 || code >= kMaxCode || std::ranges::find(all, code) == all.end()) continue;
+                anyGating = true;
+                if (!down[static_cast<std::size_t>(code)].load(std::memory_order_relaxed)) return false;
+            }
+            return anyGating && Input::detail::FirstHeldCode(frozenBy, down) < 0;
+        };
+        return deviceDown(hk.kb, m_modifierKbCodes, hk.frozenByKb, m_keys.kbDown) ||
+               deviceDown(hk.gp, m_modifierGpCodes, hk.frozenByGp, m_keys.gpDown);
     }
 
     bool InputController::ConsumeHudToggle() const {

@@ -12,6 +12,8 @@
 
 #include "Config/StyleConfig.h"
 #include "PCH.h"
+#include "Shared/InputConstants.h"
+#include "UI/KeyBadge.h"
 #include "UI/SvgDecode.h"
 
 namespace IntegratedMagic {
@@ -38,7 +40,11 @@ namespace IntegratedMagic {
     constexpr int kMouseLeftIndex = 256;
     constexpr int kMouseRightIndex = 257;
     constexpr int kMouseMiddleIndex = 258;
-    constexpr int kBlankKeyIndex = 259;
+    // The blank keycap's cache index. It must be no real key or mouse code: it was 259, which is M4 (KeyBadge::kSide1),
+    // so a bound M4 was drawn as a blank keycap (spec 022, research R2).
+    constexpr int kBlankKeyIndex = 300;
+    static_assert(kBlankKeyIndex >= kMouseButtonBase + 10 && kBlankKeyIndex < kMaxCode,
+                  "blank keycap index must not be a real key or mouse code");
 
     class TextureManager {
     public:
@@ -48,8 +54,21 @@ namespace IntegratedMagic {
             std::int32_t height{0};
             int loadedSize{0};
             std::vector<unsigned char> sourcePixels;
+            // The part of the texture to draw (spec 022): an atlas sub-icon shares its group's texture and selects its
+            // rectangle here. Every icon draw passes them. Plain floats: MENU.cpp cannot include imgui.h for ImVec2.
+            float u0{0.f};
+            float v0{0.f};
+            float u1{1.f};
+            float v1{1.f};
             bool valid() const noexcept { return texture != nullptr; }
         };
+
+        // An atlas sub-icon as the editor lists it (spec 022, data-model section 7).
+        struct AtlasIconInfo {
+            std::string name;
+            float u0{0.f}, v0{0.f}, u1{1.f}, v1{1.f};
+        };
+        enum class AtlasState : std::uint8_t { Indexed, Queued, Ready, Failed };
 
         static void Init();
 
@@ -60,6 +79,8 @@ namespace IntegratedMagic {
         static const Image& GetSpellIcon(const RE::SpellItem* spell);
         static const Image& GetIconForForm(RE::FormID formID);
         static const Image& GetIcon(SpellIconType type);
+        // The spell's type icon (ClassifySpell -> GetIcon), whatever its own icon: the 2x2 grid's bottom row (spec 022).
+        static const Image& GetTypeIcon(const RE::SpellItem* spell);
         static const Image& GetUiTexture(UiTextureType type);
 
         static const Image& GetGamepadButtonIcon(int buttonIndex, ButtonIconType type);
@@ -75,6 +96,30 @@ namespace IntegratedMagic {
         // Creates the textures of finished Wheeler decodes, at most kMaxIconUploadsPerFrame per call. Once per frame,
         // outside ImGui::NewFrame ... Render.
         static void PumpIconUploads();
+
+        // Icon atlases (spec 022). IndexAtlases lists resources/icons/atlas/ once, at kDataLoaded: <stem>.csv +
+        // <stem>.dds, text only. A group's DDS is read by IconDecodeWorker on first use (RequestAtlasGroup) and
+        // uploaded by PumpIconUploads; a failed group is never retried in the session.
+        static void IndexAtlases();
+        // Group stems, sorted, and their icons (empty for an unknown stem).
+        [[nodiscard]] static std::vector<std::string> AtlasGroupStems();
+        [[nodiscard]] static const std::vector<AtlasIconInfo>& AtlasGroupIcons(std::string_view stem);
+        [[nodiscard]] static AtlasState AtlasGroupState(std::string_view stem);
+        static void RequestAtlasGroup(std::string_view stem);
+        // The texture of a ready group (uv 0..1), for the editor's picker; nullptr until ready.
+        [[nodiscard]] static const Image* AtlasGroupTexture(std::string_view stem);
+
+        // A chosen icon key: "type:<stem>" -> Wheeler's type icon <stem>.svg, "atlas:<stem>/<name>" -> the atlas
+        // sub-icon (queues its group). nullptr when it does not resolve or its group is not ready yet.
+        [[nodiscard]] static const Image* GetChosenIcon(std::string_view key);
+        // The spell's type (school, element, power), for the editor's list grouping.
+        [[nodiscard]] static SpellIconType SpellTypeOf(const RE::SpellItem* spell) { return ClassifySpell(spell); }
+        // Type icon stems ("alteration", ...), for the editor's picker.
+        [[nodiscard]] static std::vector<std::string> TypeIconStems();
+        // The icon a form shows now (chosen, unique, Wheeler, else its type icon), for the editor's list.
+        [[nodiscard]] static const Image& GetFormIcon(const RE::TESForm* form);
+        // Drops the FormID -> chosen icon cache (kPostLoadGame): FormIDs of ESL forms may change with the load order.
+        static void InvalidateIconChoices();
 
     private:
         enum class WheelerIconState : std::uint8_t { Queued, Ready, Failed };
@@ -96,6 +141,28 @@ namespace IntegratedMagic {
         // nullptr = the caller's type icon (GetIcon), from Wheeler's icons/ since spec 021. `source`, when given, receives the name of the source for the logs.
         static const Image* FindFormIcon(const RE::TESForm* form, const char** source = nullptr);
         static void QueueWheelerIcon(RE::FormID id);
+        static void RefreshIconChoices();
+
+        struct AtlasIcon {
+            AtlasIconInfo info;
+            Image image;  // shares the group's texture once the group is ready
+        };
+        struct AtlasGroup {
+            std::string ddsPath;
+            AtlasState state{AtlasState::Indexed};
+            Image atlas;
+            std::vector<AtlasIconInfo> infos;
+            std::vector<AtlasIcon> icons;  // same order as infos; filled when the group is ready
+            std::unordered_map<std::string, std::size_t> byName;  // icon name -> index in infos
+        };
+        // Stem -> group. std::map with a transparent comparator: node addresses are stable for the returned Images.
+        static inline std::map<std::string, AtlasGroup, std::less<>> atlas_groups_;
+        static inline std::string atlas_dir_ = R"(.\Data\SKSE\Plugins\IntegratedMagics\resources\icons\atlas)";
+
+        // FormID -> chosen icon key, rebuilt when SpellSettingsDB::IconVersion() changes or after a load.
+        static inline std::unordered_map<RE::FormID, std::string> icon_choices_;
+        static inline std::uint32_t icon_choices_version_{0};
+        static inline bool icon_choices_valid_{false};
         static void ApplyCurrentColorGrading(Image& image);
         static void UpdateImageColorGrading(Image& image, std::uint32_t tintColor, std::uint8_t saturation,
                                             std::uint8_t brightness, float tintStrength);
@@ -204,6 +271,10 @@ namespace IntegratedMagic {
             {"Mouse_Left_Key_Dark.svg", kMouseLeftIndex},
             {"Mouse_Right_Key_Dark.svg", kMouseRightIndex},
             {"Mouse_Middle_Key_Dark.svg", kMouseMiddleIndex},
+            // Mouse side buttons: Wheeler has no such keycaps; the mod's package ships these two into Wheeler's key/
+            // folder (spec 022, FR-005a).
+            {"M4_Key_Dark.svg", KeyBadge::kSide1},
+            {"M5_Key_Dark.svg", KeyBadge::kSide2},
 
             {"Blank_Black_Normal.svg", kBlankKeyIndex},
 

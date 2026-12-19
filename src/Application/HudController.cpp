@@ -187,6 +187,7 @@ namespace Application {
             v.slots[i].hasSpells = afford.hasSpells;
             v.slots[i].canCast = afford.canCast;
             v.slots[i].owned = IntegratedMagic::ComputeSlotOwnership(i).owned;
+            v.slots[i].modifierDown = input.IsSlotModifierDown(i);
             const auto cd = IntegratedMagic::SlotCooldownTracker::Get().GetSlotInfo(i);
             v.slots[i].onCooldown = cd.onCooldown;
             v.slots[i].justFinishedCooldown = cd.justFinished;

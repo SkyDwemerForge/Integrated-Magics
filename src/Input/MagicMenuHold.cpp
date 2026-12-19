@@ -13,8 +13,6 @@ namespace Input::detail {
 
     namespace {
 
-        using Combo = std::array<int, 3>;
-
         [[nodiscard]] bool IsKeyHeld(const KeyStateStore& keys, bool gp, int code) {
             return gp ? keys.IsGpDown(code) : keys.IsKbDown(code);
         }

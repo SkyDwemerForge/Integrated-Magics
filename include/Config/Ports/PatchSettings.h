@@ -21,5 +21,7 @@ namespace IntegratedMagic::Config {
         [[nodiscard]] virtual bool ShoutCooldownsActive() const = 0;
         // The conflicting per-shout cooldown DLL found at kDataLoaded; empty = none.
         [[nodiscard]] virtual std::string_view ShoutCooldownConflict() const = 0;
+        // Slots activate only while the player's weapons are drawn or being drawn (spec 022, slice S3).
+        [[nodiscard]] virtual bool RequireWeaponDrawn() const = 0;
     };
 }

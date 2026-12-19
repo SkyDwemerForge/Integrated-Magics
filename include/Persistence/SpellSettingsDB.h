@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -8,6 +9,8 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "Shared/ConfigPath.h"
 #include "Shared/SpellSettings.h"
@@ -41,6 +44,23 @@ namespace IntegratedMagic {
 
         static std::filesystem::path JsonPath();
 
+        // Icon choice (spec 022). SetIcon changes only the icon of the form's entry (created if missing, with
+        // the default mode) and saves the file. "" = automatic.
+        void SetIcon(const RE::TESForm* form, std::string key);
+        [[nodiscard]] std::string GetIcon(std::uint32_t formID) const;
+        // Bumped on every icon change and on Load: the icon cache rebuilds when it differs.
+        [[nodiscard]] std::uint32_t IconVersion() const { return _iconVersion.load(std::memory_order_acquire); }
+        // Runtime FormID -> icon key of every entry with a chosen icon whose form is loaded.
+        [[nodiscard]] std::vector<std::pair<std::uint32_t, std::string>> CollectIconChoices() const;
+
+        // Presets (spec 022): every entry by stable key, and one entry written by stable key. `keepIcon` keeps the
+        // entry's current icon (none for a new entry) whatever `s.icon` holds.
+        [[nodiscard]] std::vector<std::pair<std::string, SpellSettings>> GetAllEntries() const;
+        void SetByStableKey(std::string_view key, const SpellSettings& s, bool keepIcon = true);
+
+        // Format version written by Save (spec 022: 4 adds "icon").
+        static constexpr int kFormatVersion = 4;
+
     private:
         mutable std::mutex _mtx{};
 
@@ -48,6 +68,7 @@ namespace IntegratedMagic {
             _byKey{};
 
         bool _dirty{false};
+        std::atomic<std::uint32_t> _iconVersion{0};
 
         static std::string MakeLegacyKey(std::uint32_t runtimeFormID);
         static std::string MakeStableKey(const RE::TESForm* form);

@@ -1,0 +1,59 @@
+# Contract: Fonts for the active language (spec 023)
+
+## HUD and popup (the mod's own ImGui context, `FontLoader`)
+
+**Font file**, first found:
+
+1. the active language's `font` in `Data/SKSE/Plugins/IntegratedMagics/resources/fonts/` (every font of the mod);
+2. the same name in `Data/SKSE/Plugins/Fonts/`;
+3. `styles.ini` `[Font] Path` (as today);
+4. the bundled `FuturaStd-Book.otf`, then ImGui's font (spec 022 chain).
+
+Steps 3-4 after a named font is missing log, always: `[HUD] FontLoader: language font '<font>' not found, using
+'<path>'`.
+
+**Glyphs**: default range + every character of the active language's name and values + the `[Font] Range*` options that
+are on. The atlas width is 4096 when more than 256 built code points are at or above U+2E80, else ImGui's choice. The
+spec 011 size guard and two-family layout (base, spell names) are unchanged.
+
+**When**: at `kDataLoaded` the font file is read at once (a load event). On a language switch the menu click submits an
+`IconDecodeWorker` `FontFile` read and does no file I/O; `PumpIconUploads` hands the bytes to `FontLoader::OnFontBytes`
+and the next `RebuildIfNeeded`, before `NewFrame`, rebuilds. Until then the previous font stays (the text switches on
+the next frame, the font a few frames later). A language with no font reuses the `[Font] Path` bytes kept from init.
+Size: `[Font] Size`.
+
+**Log** (debug): `[HUD] FontLoader: language font '<file|none>' from '<path>', <n> glyph code point(s)`, then the
+spec 011 `atlas built` line.
+
+## Settings page (SKSE Menu Framework's context)
+
+At the start of `DrawSettings`, with a language `font`:
+
+```text
+const int before = FontStack.Size
+PushFont(<font file name>); if FontStack.Size == before: PushFont(<font stem>)
+const bool pushed = FontStack.Size > before
+... draw the page ...
+if (pushed) PopFont()
+```
+
+- No `return` between the push and the pop (spec 006 pair rule).
+- Only the mod's page: the pop runs before `DrawSettings` returns.
+- A language with no `font` pushes nothing.
+
+**Glyph notice** (General tab, under the language option): for the current font (pushed or not), if any of the active
+language's `sampleGlyphs` has no glyph (`ImFont_FindGlyphNoFallback` returns null), show in built-in English:
+
+> The settings menu font has no characters for this language. Turn on its glyph language in SKSE Menu Framework >
+> Settings (for example "Chinese").
+
+(Amended 2026-12-19: the "put `<font>` in Data/SKSE/Plugins/Fonts/" part was dropped, the framework never pushed a
+folder font by name; see research R1.) The text is never taken from the language file.
+
+**Log** (debug, on change only): `[UI] page font '<font>': pushed=<0|1> as '<name>' glyphs=<ok|missing>`.
+
+## Section name
+
+On a switch, `SKSEMenuFramework::RenameSection(<old SectionName>, <new SectionName>)`. Log (debug): `[UI] section rename
+<ok|failed> '<old>' -> '<new>'`; on failure the new name shows at the next launch. The item name
+(`SectionItem_Settings`) changes at the next launch.

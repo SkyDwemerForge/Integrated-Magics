@@ -3,13 +3,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <charconv>
+#include <cstring>
 #include <format>
+#include <fstream>
+#include <set>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
 
 #include "PCH.h"
+#include "Persistence/SpellSettingsDB.h"
 #include "UI/IconDecodeWorker.h"
+#include "UI/LanguageFont.h"
 #include "UI/WheelerIconName.h"
 
 #define NANOSVG_IMPLEMENTATION
@@ -78,6 +84,218 @@ namespace IntegratedMagic {
             MAGIC_DEBUG_LOG("[TextureManager] icon source: form={:#010x} -> {}", id, source);
         }
 #endif
+
+        // ---- Atlas DDS (spec 022, ported from the fork's LoadDDS): DXT1-5, BC4/5 (ATI1/ATI2 FourCC), any DXGI
+        // format the DX10 header names among BC1-BC7, and 32-bit uncompressed. The texture stays compressed. ----
+#pragma pack(push, 1)
+        struct DdsPixelFormat {
+            std::uint32_t size;
+            std::uint32_t flags;
+            std::uint32_t fourCC;
+            std::uint32_t rgbBitCount;
+            std::uint32_t rMask;
+            std::uint32_t gMask;
+            std::uint32_t bMask;
+            std::uint32_t aMask;
+        };
+        struct DdsHeader {
+            std::uint32_t size;
+            std::uint32_t flags;
+            std::uint32_t height;
+            std::uint32_t width;
+            std::uint32_t pitchOrLinearSize;
+            std::uint32_t depth;
+            std::uint32_t mipMapCount;
+            std::uint32_t reserved1[11];
+            DdsPixelFormat pf;
+            std::uint32_t caps;
+            std::uint32_t caps2;
+            std::uint32_t caps3;
+            std::uint32_t caps4;
+            std::uint32_t reserved2;
+        };
+        struct DdsHeaderDx10 {
+            std::uint32_t dxgiFormat;
+            std::uint32_t resourceDimension;
+            std::uint32_t miscFlag;
+            std::uint32_t arraySize;
+            std::uint32_t miscFlags2;
+        };
+#pragma pack(pop)
+
+        constexpr std::uint32_t kDdsMagic = 0x20534444;  // "DDS "
+        constexpr std::uint32_t FourCC(const char (&s)[5]) {
+            return static_cast<std::uint32_t>(s[0]) | (static_cast<std::uint32_t>(s[1]) << 8) |
+                   (static_cast<std::uint32_t>(s[2]) << 16) | (static_cast<std::uint32_t>(s[3]) << 24);
+        }
+
+        // Bytes per 4x4 block of a block-compressed format; 0 for an uncompressed or unsupported one.
+        std::size_t BlockBytes(DXGI_FORMAT fmt) {
+            switch (fmt) {
+                case DXGI_FORMAT_BC1_UNORM:
+                case DXGI_FORMAT_BC1_UNORM_SRGB:
+                case DXGI_FORMAT_BC4_UNORM:
+                case DXGI_FORMAT_BC4_SNORM:
+                    return 8;
+                case DXGI_FORMAT_BC2_UNORM:
+                case DXGI_FORMAT_BC2_UNORM_SRGB:
+                case DXGI_FORMAT_BC3_UNORM:
+                case DXGI_FORMAT_BC3_UNORM_SRGB:
+                case DXGI_FORMAT_BC5_UNORM:
+                case DXGI_FORMAT_BC5_SNORM:
+                case DXGI_FORMAT_BC6H_UF16:
+                case DXGI_FORMAT_BC6H_SF16:
+                case DXGI_FORMAT_BC7_UNORM:
+                case DXGI_FORMAT_BC7_UNORM_SRGB:
+                    return 16;
+                default:
+                    return 0;
+            }
+        }
+
+        bool IsUncompressed32(DXGI_FORMAT fmt) {
+            return fmt == DXGI_FORMAT_R8G8B8A8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                   fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        }
+
+        // Creates the texture of a DDS file's bytes. Main thread. `error` names the reason of a failure.
+        bool CreateTextureFromDds(const std::vector<std::uint8_t>& bytes, ID3D11ShaderResourceView*& srv,
+                                  std::int32_t& width, std::int32_t& height, std::string& error) {
+            auto* device = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
+            if (!device) {
+                error = "renderer not available";
+                return false;
+            }
+            std::size_t offset = 0;
+            const auto read = [&](void* dst, std::size_t n) {
+                if (offset + n > bytes.size()) return false;
+                std::memcpy(dst, bytes.data() + offset, n);
+                offset += n;
+                return true;
+            };
+
+            std::uint32_t magic = 0;
+            DdsHeader hdr{};
+            if (!read(&magic, 4) || magic != kDdsMagic || !read(&hdr, sizeof(hdr)) || hdr.size != sizeof(DdsHeader) ||
+                hdr.pf.size != sizeof(DdsPixelFormat)) {
+                error = "not a DDS file";
+                return false;
+            }
+
+            DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+            if (hdr.pf.fourCC == FourCC("DX10")) {
+                DdsHeaderDx10 dx10{};
+                if (!read(&dx10, sizeof(dx10))) {
+                    error = "truncated DX10 header";
+                    return false;
+                }
+                fmt = static_cast<DXGI_FORMAT>(dx10.dxgiFormat);
+            } else if (hdr.pf.flags & 0x4) {  // DDPF_FOURCC
+                const std::uint32_t cc = hdr.pf.fourCC;
+                if (cc == FourCC("DXT1"))
+                    fmt = DXGI_FORMAT_BC1_UNORM;
+                else if (cc == FourCC("DXT2") || cc == FourCC("DXT3"))
+                    fmt = DXGI_FORMAT_BC2_UNORM;
+                else if (cc == FourCC("DXT4") || cc == FourCC("DXT5"))
+                    fmt = DXGI_FORMAT_BC3_UNORM;
+                else if (cc == FourCC("ATI1") || cc == FourCC("BC4U"))
+                    fmt = DXGI_FORMAT_BC4_UNORM;
+                else if (cc == FourCC("ATI2") || cc == FourCC("BC5U"))
+                    fmt = DXGI_FORMAT_BC5_UNORM;
+            } else if (hdr.pf.rgbBitCount == 32) {
+                fmt = (hdr.pf.rMask == 0x00FF0000u) ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+            }
+
+            const std::size_t block = BlockBytes(fmt);
+            if (block == 0 && !IsUncompressed32(fmt)) {
+                error = std::format("unsupported pixel format (fourCC={:#x}, dxgi={})", hdr.pf.fourCC,
+                                    static_cast<int>(fmt));
+                return false;
+            }
+
+            const std::uint32_t w = hdr.width;
+            const std::uint32_t h = hdr.height;
+            const std::uint32_t mips = hdr.mipMapCount > 0 ? hdr.mipMapCount : 1;
+            if (w == 0 || h == 0 || w > 16384 || h > 16384 || mips > 16) {
+                error = std::format("bad size {}x{} mips={}", w, h, mips);
+                return false;
+            }
+
+            std::vector<D3D11_SUBRESOURCE_DATA> subs(mips);
+            std::uint32_t mw = w;
+            std::uint32_t mh = h;
+            for (std::uint32_t m = 0; m < mips; ++m) {
+                const std::size_t rowPitch = block ? static_cast<std::size_t>(std::max(1u, (mw + 3) / 4)) * block
+                                                   : static_cast<std::size_t>(mw) * 4;
+                const std::size_t rows = block ? std::max(1u, (mh + 3) / 4) : mh;
+                const std::size_t slice = rowPitch * rows;
+                if (offset + slice > bytes.size()) {
+                    error = "truncated data";
+                    return false;
+                }
+                subs[m].pSysMem = bytes.data() + offset;
+                subs[m].SysMemPitch = static_cast<UINT>(rowPitch);
+                subs[m].SysMemSlicePitch = static_cast<UINT>(slice);
+                offset += slice;
+                mw = std::max(1u, mw / 2);
+                mh = std::max(1u, mh / 2);
+            }
+
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = w;
+            desc.Height = h;
+            desc.MipLevels = mips;
+            desc.ArraySize = 1;
+            desc.Format = fmt;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+            ID3D11Texture2D* tex = nullptr;
+            HRESULT hr = device->CreateTexture2D(&desc, subs.data(), &tex);
+            if (FAILED(hr) || !tex) {
+                error = std::format("CreateTexture2D failed ({:#x})", static_cast<std::uint32_t>(hr));
+                return false;
+            }
+            hr = device->CreateShaderResourceView(tex, nullptr, &srv);
+            tex->Release();
+            if (FAILED(hr) || !srv) {
+                error = std::format("CreateShaderResourceView failed ({:#x})", static_cast<std::uint32_t>(hr));
+                srv = nullptr;
+                return false;
+            }
+            width = static_cast<std::int32_t>(w);
+            height = static_cast<std::int32_t>(h);
+            return true;
+        }
+
+        // Fields of a CSV line: tab, comma or semicolon separated (both layouts in the wild use either).
+        std::vector<std::string> SplitCsvFields(const std::string& line) {
+            std::vector<std::string> fields;
+            std::string cur;
+            for (const char c : line) {
+                if (c == '\t' || c == ',' || c == ';') {
+                    if (!cur.empty()) fields.push_back(std::move(cur));
+                    cur.clear();
+                } else if (c != '\r' && c != '\n') {
+                    cur.push_back(c);
+                }
+            }
+            if (!cur.empty()) fields.push_back(std::move(cur));
+            return fields;
+        }
+
+        bool ParseFloat(const std::string& s, float& out) {
+            const auto r = std::from_chars(s.data(), s.data() + s.size(), out);
+            return r.ec == std::errc{};
+        }
+
+        // UI overlay atlases (cooldown ring, spell proc effects) are not spell icons (fork, research R8).
+        bool IsSkippedAtlas(std::string_view stem) {
+            return stem == "icons_cooldown" || stem == "icons_spellproc_overlay";
+        }
+
+        std::size_t g_atlasQueued = 0;  // groups whose DDS read is pending
     }
 
     std::string TextureManager::NormalizePluginName(std::string s) {
@@ -525,6 +743,17 @@ namespace IntegratedMagic {
     const TextureManager::Image* TextureManager::FindFormIcon(const RE::TESForm* form, const char** source) {
         if (!form) return nullptr;
 
+        // Step 0 (spec 022): the icon the player chose. A choice that does not resolve (yet) falls through and is kept.
+        RefreshIconChoices();
+        if (!icon_choices_.empty()) {
+            if (const auto it = icon_choices_.find(form->GetFormID()); it != icon_choices_.end()) {
+                if (const Image* img = GetChosenIcon(it->second)) {
+                    if (source) *source = "choice";
+                    return img;
+                }
+            }
+        }
+
         if (const auto stableKey = MakeStableFormKey(form); !stableKey.empty()) {
             if (auto it = stable_form_icons_.find(stableKey); it != stable_form_icons_.end()) {
                 if (source) *source = "unique";
@@ -552,22 +781,60 @@ namespace IntegratedMagic {
     }
 
     void TextureManager::RequestFormIcons(std::span<const RE::FormID> formIDs) {
-        if (wheeler_index_.empty()) return;
+        if (wheeler_index_.empty() && atlas_groups_.empty()) return;
         for (const RE::FormID id : formIDs) {
             if (!id) continue;
-            // FindFormIcon queues the Wheeler icon only when the form has no unique/ icon, and only once.
+            // FindFormIcon queues the Wheeler icon only when the form has no unique/ icon, and only once; a chosen
+            // atlas icon queues its group (spec 022).
             if (const auto* form = RE::TESForm::LookupByID(id)) (void)FindFormIcon(form);
         }
     }
 
     void TextureManager::PumpIconUploads() {
-        if (wheeler_icons_.empty()) return;
+        if (wheeler_icons_.empty() && g_atlasQueued == 0 && !FontLoader::FontReadPending()) return;
 
 #ifdef MAGIC_DEBUG_LOGGING
         static std::uint64_t frame = 0;
         ++frame;
 #endif
         for (auto& r : IconDecodeWorker::Take(kMaxIconUploadsPerFrame)) {
+            // A language font's bytes (spec 023): FontLoader swaps the font in before the next NewFrame.
+            if (r.kind == IconDecodeWorker::RequestKind::FontFile) {
+                FontLoader::OnFontBytes(r.path, std::move(r.bytes), r.ok);
+                continue;
+            }
+            if (r.kind == IconDecodeWorker::RequestKind::RawFile) {
+                auto git = atlas_groups_.find(r.groupStem);
+                if (git == atlas_groups_.end()) continue;
+                auto& group = git->second;
+                if (g_atlasQueued > 0) --g_atlasQueued;
+                std::string error = "cannot read the file";
+                if (r.ok && CreateTextureFromDds(r.bytes, group.atlas.texture, group.atlas.width, group.atlas.height,
+                                                 error)) {
+                    group.icons.clear();
+                    group.icons.reserve(group.infos.size());
+                    for (const auto& info : group.infos) {
+                        AtlasIcon icon{info, {}};
+                        icon.image.texture = group.atlas.texture;
+                        icon.image.width = group.atlas.width;
+                        icon.image.height = group.atlas.height;
+                        icon.image.u0 = info.u0;
+                        icon.image.v0 = info.v0;
+                        icon.image.u1 = info.u1;
+                        icon.image.v1 = info.v1;
+                        group.icons.push_back(std::move(icon));
+                    }
+                    group.state = AtlasState::Ready;
+                    MAGIC_DEBUG_LOG("[Icons] atlas group ready: {} {}x{} ({} icons, read in {:.1f} ms)", r.groupStem,
+                                    group.atlas.width, group.atlas.height, group.icons.size(), r.ms);
+                } else {
+                    group.state = AtlasState::Failed;
+                    spdlog::warn("[Icons] atlas group failed: {} ({}); its icons stay automatic this session", r.path,
+                                 error);
+                }
+                continue;
+            }
+
             auto it = wheeler_icons_.find(r.formID);
             if (it == wheeler_icons_.end()) continue;
             auto& entry = it->second;
@@ -598,6 +865,179 @@ namespace IntegratedMagic {
 #endif
         if (img) return *img;
 
+        return GetIcon(ClassifySpell(spell));
+    }
+
+    void TextureManager::IndexAtlases() {
+        atlas_groups_.clear();
+        std::error_code ec;
+        if (!std::filesystem::is_directory(atlas_dir_, ec)) {
+            MAGIC_DEBUG_LOG("[Icons] atlas folder not found: {}", atlas_dir_);
+            return;
+        }
+#ifdef MAGIC_DEBUG_LOGGING
+        const auto t0 = std::chrono::steady_clock::now();
+#endif
+        std::vector<std::filesystem::path> files;
+        for (std::filesystem::directory_iterator it(atlas_dir_, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code fileEc;
+            if (it->is_regular_file(fileEc)) files.push_back(it->path());
+        }
+        std::ranges::sort(files);
+
+        std::size_t iconCount = 0;
+        for (const auto& path : files) {
+            if (ToLowerAscii(path.extension().string()) != ".dds") continue;
+            const std::string stem = path.stem().string();
+            if (IsSkippedAtlas(stem)) continue;
+
+            auto csvPath = path;
+            csvPath.replace_extension(".csv");
+            std::ifstream in(csvPath);
+            if (!in.is_open()) {
+                spdlog::warn("[Icons] atlas DDS without CSV, skipped: {}", path.string());
+                continue;
+            }
+
+            // Two CSV layouts (fork, research R8): "IconName u0 v0 u1 v1" and "FormID Plugin u0 v0 u1 v1 Name".
+            std::size_t nameCol = 0, u0Col = 1, v0Col = 2, u1Col = 3, v1Col = 4;
+            if (std::string header; std::getline(in, header)) {
+                if (const auto hdr = SplitCsvFields(header); hdr.size() >= 7 && hdr[0] == "FormID") {
+                    nameCol = 6;
+                    u0Col = 2;
+                    v0Col = 3;
+                    u1Col = 4;
+                    v1Col = 5;
+                }
+            }
+            const std::size_t need = std::max(nameCol, v1Col) + 1;
+
+            AtlasGroup group;
+            group.ddsPath = path.string();
+            std::set<std::string> seenUv;  // a spell and its "Scroll" twin often share a rectangle: keep the first
+            std::string line;
+            while (std::getline(in, line)) {
+                const auto fields = SplitCsvFields(line);
+                if (fields.size() < need) continue;
+                const std::string& name = fields[nameCol];
+                if (name.empty() || name == "IconName" || group.byName.contains(name)) continue;
+                AtlasIconInfo info{name};
+                if (!ParseFloat(fields[u0Col], info.u0) || !ParseFloat(fields[v0Col], info.v0) ||
+                    !ParseFloat(fields[u1Col], info.u1) || !ParseFloat(fields[v1Col], info.v1))
+                    continue;
+                info.u0 = std::clamp(info.u0, 0.f, 1.f);
+                info.v0 = std::clamp(info.v0, 0.f, 1.f);
+                info.u1 = std::clamp(info.u1, 0.f, 1.f);
+                info.v1 = std::clamp(info.v1, 0.f, 1.f);
+                if (!seenUv.insert(fields[u0Col] + '|' + fields[v0Col] + '|' + fields[u1Col] + '|' + fields[v1Col])
+                         .second)
+                    continue;
+                group.byName.emplace(name, group.infos.size());
+                group.infos.push_back(std::move(info));
+            }
+            if (group.infos.empty()) continue;
+            iconCount += group.infos.size();
+            atlas_groups_.insert_or_assign(stem, std::move(group));
+        }
+
+#ifdef MAGIC_DEBUG_LOGGING
+        const auto ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        MAGIC_DEBUG_LOG("[Icons] atlases indexed: {} group(s), {} icon(s) in {:.1f} ms ({})", atlas_groups_.size(),
+                        iconCount, ms, atlas_dir_);
+#else
+        (void)iconCount;
+#endif
+    }
+
+    std::vector<std::string> TextureManager::AtlasGroupStems() {
+        std::vector<std::string> out;
+        out.reserve(atlas_groups_.size());
+        for (const auto& [stem, _] : atlas_groups_) out.push_back(stem);
+        return out;
+    }
+
+    const std::vector<TextureManager::AtlasIconInfo>& TextureManager::AtlasGroupIcons(std::string_view stem) {
+        static const std::vector<AtlasIconInfo> kNone;
+        const auto it = atlas_groups_.find(stem);
+        return it != atlas_groups_.end() ? it->second.infos : kNone;
+    }
+
+    TextureManager::AtlasState TextureManager::AtlasGroupState(std::string_view stem) {
+        const auto it = atlas_groups_.find(stem);
+        return it != atlas_groups_.end() ? it->second.state : AtlasState::Failed;
+    }
+
+    void TextureManager::RequestAtlasGroup(std::string_view stem) {
+        const auto it = atlas_groups_.find(stem);
+        if (it == atlas_groups_.end() || it->second.state != AtlasState::Indexed) return;
+        it->second.state = AtlasState::Queued;
+        ++g_atlasQueued;
+        IconDecodeWorker::Request request;
+        request.path = it->second.ddsPath;
+        request.kind = IconDecodeWorker::RequestKind::RawFile;
+        request.groupStem = it->first;
+        IconDecodeWorker::Submit(std::move(request));
+        MAGIC_DEBUG_LOG("[Icons] atlas group queued: {}", it->first);
+    }
+
+    const TextureManager::Image* TextureManager::AtlasGroupTexture(std::string_view stem) {
+        const auto it = atlas_groups_.find(stem);
+        if (it == atlas_groups_.end() || it->second.state != AtlasState::Ready) return nullptr;
+        return &it->second.atlas;
+    }
+
+    const TextureManager::Image* TextureManager::GetChosenIcon(std::string_view key) {
+        constexpr std::string_view kType = "type:";
+        constexpr std::string_view kAtlas = "atlas:";
+        if (key.starts_with(kType)) {
+            const auto it = filename_map_.find(ToLowerAscii(key.substr(kType.size())) + ".svg");
+            if (it == filename_map_.end()) return nullptr;
+            const Image& img = GetIcon(it->second);
+            return img.valid() ? &img : nullptr;
+        }
+        if (key.starts_with(kAtlas)) {
+            const auto rest = key.substr(kAtlas.size());
+            const auto slash = rest.find('/');
+            if (slash == std::string_view::npos) return nullptr;
+            const auto git = atlas_groups_.find(rest.substr(0, slash));
+            if (git == atlas_groups_.end()) return nullptr;
+            auto& group = git->second;
+            const auto nit = group.byName.find(std::string{rest.substr(slash + 1)});
+            if (nit == group.byName.end()) return nullptr;
+            if (group.state == AtlasState::Indexed) RequestAtlasGroup(git->first);
+            if (group.state != AtlasState::Ready || nit->second >= group.icons.size()) return nullptr;
+            return &group.icons[nit->second].image;
+        }
+        return nullptr;
+    }
+
+    std::vector<std::string> TextureManager::TypeIconStems() {
+        std::vector<std::string> out;
+        for (const auto& [file, _] : filename_map_) out.push_back(file.substr(0, file.size() - 4));  // drop ".svg"
+        return out;
+    }
+
+    const TextureManager::Image& TextureManager::GetFormIcon(const RE::TESForm* form) {
+        if (!form) return GetIcon(SpellIconType::spell_default);
+        if (const Image* img = FindFormIcon(form)) return *img;
+        if (form->As<RE::TESShout>()) return GetIcon(SpellIconType::shout);
+        if (const auto* spell = form->As<RE::SpellItem>()) return GetIcon(ClassifySpell(spell));
+        return GetIcon(SpellIconType::spell_default);
+    }
+
+    void TextureManager::InvalidateIconChoices() { icon_choices_valid_ = false; }
+
+    void TextureManager::RefreshIconChoices() {
+        const auto version = SpellSettingsDB::Get().IconVersion();
+        if (icon_choices_valid_ && version == icon_choices_version_) return;
+        icon_choices_.clear();
+        for (auto& [id, key] : SpellSettingsDB::Get().CollectIconChoices()) icon_choices_.insert_or_assign(id, key);
+        icon_choices_version_ = version;
+        icon_choices_valid_ = true;
+        MAGIC_DEBUG_LOG("[Icons] icon choices rebuilt: {} form(s) (version {})", icon_choices_.size(), version);
+    }
+
+    const TextureManager::Image& TextureManager::GetTypeIcon(const RE::SpellItem* spell) {
         return GetIcon(ClassifySpell(spell));
     }
 
