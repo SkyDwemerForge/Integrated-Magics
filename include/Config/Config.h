@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "Config/Limits.h"
+#include "Config/ModifierBinding.h"
 #include "Shared/SpellCooldownLimits.h"
 #include "Shared/SpellLevel.h"
 #include "Shared/SpellType.h"
@@ -51,13 +52,24 @@ namespace IntegratedMagic {
         bool skipChannelingPatch{false};
         bool spellCooldownsPatch{false};
         bool separateShoutCooldownsPatch{false};
+        // Slots fire only with weapons drawn (spec 022, slice S3); a running slot is never cut by it.
+        bool requireWeaponDrawnPatch{false};
 
-        int modifierKeyboardPosition{0};
-        int modifierGamepadPosition{0};
+        // Modifier keys with their slot ranges (spec 022): [Modifier] KeyboardModifierN / GamepadModifierN (+ Start/End).
+        // They replace the old KeyboardPosition / GamepadPosition, migrated once at load.
+        std::array<Config::ModifierBinding, Config::kMaxModifiers> modifierKeyboard{};
+        std::array<Config::ModifierBinding, Config::kMaxModifiers> modifierGamepad{};
+
+        // The mod's language (spec 023): [General] Language, the id of a language file. languageSaved = the INI had
+        // the key (else the default "en"); the saved choice is kept even when its file is missing (FR-010).
+        std::string language{"en"};
+        bool languageSaved{false};
 
         MagicConfig();
         void Load();
         void Save() const;
+        // Writes only [General] Language (the menu's language pick), so other unsaved edits stay unsaved.
+        void SaveLanguage() const;
         [[nodiscard]] std::uint32_t SlotCount() const noexcept;
 
         [[nodiscard]] bool HudFlagSet(HudVisibilityFlag f) const noexcept {

@@ -1,6 +1,7 @@
 #include "Persistence/SpellSettingsDB.h"
 
 #include <array>
+#include <charconv>
 #include <cstdio>
 #include <format>
 #include <fstream>
@@ -8,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "PCH.h"
+#include "Persistence/StableKey.h"
 
 namespace {
     std::string_view MakeHex8View(std::uint32_t id, std::array<char, 9>& buf) {
@@ -126,9 +128,17 @@ namespace IntegratedMagic {
             return;
         }
 
+        // Every load may change the icons: the icon cache rebuilds (spec 022).
+        _iconVersion.fetch_add(1, std::memory_order_acq_rel);
+
         try {
             std::ifstream f(path);
             nlohmann::json j = nlohmann::json::parse(f);
+
+            if (const int version = j.value("version", 0); version > kFormatVersion) {
+                spdlog::warn("[Icons] spell settings version {} is newer than {}; unknown fields ignored", version,
+                             kFormatVersion);
+            }
 
             auto spells = j.value("spells", nlohmann::json::object());
             if (!spells.is_object()) {
@@ -143,6 +153,9 @@ namespace IntegratedMagic {
                 SpellSettings s{};
                 s.mode = ModeFromStr(v.value("mode", "Hold"));
                 s.autoAttack = v.value("autoAttack", true);
+                // Version 3 files have no icon: automatic.
+                if (const auto icon = v.find("icon"); icon != v.end() && icon->is_string())
+                    s.icon = NormalizeIconKey(icon->get<std::string>());
 
                 _byKey.insert_or_assign(std::move(key), s);
             }
@@ -162,11 +175,11 @@ namespace IntegratedMagic {
             nlohmann::json spells = nlohmann::json::object();
 
             for (const auto& [key, s] : _byKey) {
-                spells[key] = {{"mode", ModeToStr(s.mode)}, {"autoAttack", s.autoAttack}};
+                spells[key] = {{"mode", ModeToStr(s.mode)}, {"autoAttack", s.autoAttack}, {"icon", s.icon}};
             }
 
             nlohmann::json j;
-            j["version"] = 3;
+            j["version"] = kFormatVersion;
             j["keyFormat"] = "plugin|localFormID";
             j["spells"] = std::move(spells);
 
@@ -252,12 +265,78 @@ namespace IntegratedMagic {
         const std::string legacyKey = MakeLegacyKey(spellFormID);
         const std::string& keyToUse = !stableKey.empty() ? stableKey : legacyKey;
 
-        _byKey.insert_or_assign(keyToUse, s);
+        // Mode and auto-attack only: the icon changes only through SetIcon (spec 022), so a caller that built its
+        // settings without the icon never clears it.
+        SpellSettings merged = s;
+        if (const auto cur = GetNoLock(spellFormID)) merged.icon = cur->icon;
+
+        _byKey.insert_or_assign(keyToUse, std::move(merged));
 
         if (!stableKey.empty()) {
             _byKey.erase(legacyKey);
         }
 
+        _dirty = true;
+    }
+
+    void SpellSettingsDB::SetIcon(const RE::TESForm* form, std::string key) {
+        if (!form) return;
+        key = NormalizeIconKey(key);
+        {
+            std::scoped_lock _{_mtx};
+            const std::uint32_t id = form->GetFormID();
+            const std::string stableKey = MakeStableKey(form);
+            const std::string legacyKey = MakeLegacyKey(id);
+            const std::string& keyToUse = !stableKey.empty() ? stableKey : legacyKey;
+
+            SpellSettings s = GetNoLock(id).value_or(SpellSettings{});
+            if (s.icon == key) return;
+            s.icon = std::move(key);
+            MAGIC_DEBUG_LOG("[Icons] icon of {} -> '{}'", keyToUse, s.icon);
+            _byKey.insert_or_assign(keyToUse, std::move(s));
+            if (!stableKey.empty()) _byKey.erase(legacyKey);
+            _iconVersion.fetch_add(1, std::memory_order_acq_rel);
+        }
+        // An icon choice applies at once and is kept without "Apply changes" (spec 022, FR-020). Save writes the
+        // whole file, so pending mode edits are saved too.
+        Save();
+        ClearDirty();
+    }
+
+    std::string SpellSettingsDB::GetIcon(std::uint32_t formID) const {
+        std::scoped_lock _{_mtx};
+        if (const auto s = GetNoLock(formID)) return s->icon;
+        return {};
+    }
+
+    std::vector<std::pair<std::uint32_t, std::string>> SpellSettingsDB::CollectIconChoices() const {
+        std::vector<std::pair<std::uint32_t, std::string>> out;
+        const StableKeyResolver resolver;
+
+        std::scoped_lock _{_mtx};
+        for (const auto& [key, s] : _byKey) {
+            if (s.icon.empty()) continue;
+            const auto id = resolver.Resolve(key);
+            if (id) out.emplace_back(id, s.icon);
+        }
+        return out;
+    }
+
+    std::vector<std::pair<std::string, SpellSettings>> SpellSettingsDB::GetAllEntries() const {
+        std::scoped_lock _{_mtx};
+        return {_byKey.begin(), _byKey.end()};
+    }
+
+    void SpellSettingsDB::SetByStableKey(std::string_view key, const SpellSettings& s, bool keepIcon) {
+        if (key.empty()) return;
+        std::scoped_lock _{_mtx};
+        SpellSettings merged = s;
+        merged.icon = NormalizeIconKey(merged.icon);
+        const auto it = _byKey.find(key);
+        if (keepIcon) merged.icon = (it != _byKey.end()) ? it->second.icon : std::string{};
+        const bool iconChanged = (it != _byKey.end() ? it->second.icon : std::string{}) != merged.icon;
+        _byKey.insert_or_assign(std::string{key}, std::move(merged));
+        if (iconChanged) _iconVersion.fetch_add(1, std::memory_order_acq_rel);
         _dirty = true;
     }
 

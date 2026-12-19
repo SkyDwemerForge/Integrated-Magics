@@ -128,7 +128,7 @@ namespace IntegratedMagic::HUD::PopupDrawer {
             if (icon.valid()) {
                 const ImVec2 ip0 = origin;
                 const ImVec2 ip1 = {ip0.x + iconSize, ip0.y + iconSize};
-                dl->AddImage(reinterpret_cast<ImTextureID>(icon.texture), ip0, ip1, {0.f, 0.f}, {1.f, 1.f},
+                dl->AddImage(reinterpret_cast<ImTextureID>(icon.texture), ip0, ip1, {icon.u0, icon.v0}, {icon.u1, icon.v1},
                              IM_COL32(255, 255, 255, 255));
                 const ImVec2 ts = ImGui::CalcTextSize(actionLabel);
                 ImGui::SetCursorScreenPos({ip1.x + kGap, ip0.y + (iconSize - ts.y) * 0.5f});
@@ -319,9 +319,12 @@ namespace IntegratedMagic::HUD::PopupDrawer {
 
         const int n = std::min(v.slotCount, static_cast<int>(v.slots.size()));
         const auto& st = Style();
+        // "Follow" uses the HUD's layout (spec 022). The HUD's extra spacing is not applied to the popup.
+        const HudLayoutType popupLayout =
+            (st.popupLayout == HudLayoutType::Follow) ? st.hudLayout : st.popupLayout;
         // In the circular layout the gap alone sets the ring radius (SlotLayout::CircularRadius).
         const LayoutVec2 bh =
-            SlotLayout::BoundingHalf(st.popupLayout, n, st.popupSlotRadius, st.popupSlotGap, st.gridColumns);
+            SlotLayout::BoundingHalf(popupLayout, n, st.popupSlotRadius, st.popupSlotGap, 0.f, 0.f, st.gridColumns);
         // The name reserve is measured with the spell name font (spec 011). Unconditional pair.
         ImGui::PushFont(FontLoader::SpellNameFont());
         const float textReserve =
@@ -337,7 +340,7 @@ namespace IntegratedMagic::HUD::PopupDrawer {
         const ImVec2 ringCenter = {displaySize.x * 0.5f + st.popupOffsetX, displaySize.y * 0.5f + st.popupOffsetY};
 
         LayoutVec2 relPos[SlotLayout::kMaxSlots]{};
-        SlotLayout::Compute(st.popupLayout, n, st.popupSlotRadius, st.popupSlotGap, st.gridColumns, relPos);
+        SlotLayout::Compute(popupLayout, n, st.popupSlotRadius, st.popupSlotGap, 0.f, 0.f, st.gridColumns, relPos);
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
@@ -374,7 +377,8 @@ namespace IntegratedMagic::HUD::PopupDrawer {
                 SlotDrawer::DrawSlotVisual(dl, center, st.popupSlotRadius, activeSlot == i,
                                            sv.isTwoHanded ? nullptr : sv.rightSpell,
                                            sv.isTwoHanded ? nullptr : sv.leftSpell, dispShoutID, true, true,
-                                           slotCooldown, slotCooldown ? sv.cooldownProgress : 0.f);
+                                           slotCooldown, slotCooldown ? sv.cooldownProgress : 0.f,
+                                           SlotDrawer::LocksFor(sv));
 
                 const ImVec2 toCenter = [&]() -> ImVec2 {
                     const float dx = ringCenter.x - center.x;
@@ -408,7 +412,7 @@ namespace IntegratedMagic::HUD::PopupDrawer {
                                            : (nameDir.y > 0.1f) ? kModeWidgetReserve
                                                                 : 0.f;
 
-                SlotDrawer::DrawSlotHotkeyIcons(dl, center, st.popupSlotRadius, sv);
+                SlotDrawer::DrawSlotHotkeyIcons(dl, center, st.popupSlotRadius, sv, v);
 
                 auto drawLabel = [&](const char* name) {
                     DrawSpellLabel(name, center, st.popupSlotRadius, toCenter, st.spellNamePosition,

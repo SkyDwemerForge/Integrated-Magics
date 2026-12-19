@@ -2,6 +2,11 @@
 
 #include <imgui.h>
 
+#ifdef MAGIC_DEBUG_LOGGING
+#    include <algorithm>
+#    include <chrono>
+#endif
+
 #include "PCH.h"
 #include "UI/HudState.h"
 #include "UI/PopupDrawer.h"
@@ -9,7 +14,33 @@
 
 namespace IntegratedMagic::HUD {
 
+#ifdef MAGIC_DEBUG_LOGGING
+    namespace {
+        // Draw time of the HUD, logged every 600 frames (spec 022, quickstart section 7.8, SC-007). Debug build only.
+        struct FrameTimer {
+            std::chrono::steady_clock::time_point t0{std::chrono::steady_clock::now()};
+            ~FrameTimer() {
+                static double sum = 0.0;
+                static double worst = 0.0;
+                static int frames = 0;
+                const double ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                sum += ms;
+                worst = std::max(worst, ms);
+                if (++frames < 600) return;
+                MAGIC_DEBUG_LOG("[HUD] frame time avg={:.3f}ms max={:.3f}ms over 600 frames", sum / frames, worst);
+                sum = 0.0;
+                worst = 0.0;
+                frames = 0;
+            }
+        };
+    }
+#endif
+
     void DrawHudFrame() {
+#ifdef MAGIC_DEBUG_LOGGING
+        const FrameTimer timer;
+#endif
         if (g_hardBlocked.load()) {
             if (g_popupOpen.load()) g_popupOpen.store(false);
             return;

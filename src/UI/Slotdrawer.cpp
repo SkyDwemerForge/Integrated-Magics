@@ -12,6 +12,7 @@
 #include "UI/HudState.h"
 #include "UI/HudTextUtil.h"
 #include "UI/HudView.h"
+#include "UI/KeyBadge.h"
 #include "UI/PolyFill.h"
 #include "UI/SlotAnimator.h"
 #include "UI/SlotLayout.h"
@@ -185,6 +186,70 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             }
             if (v.modifierGpCode < 0) return kEmpty;
             return TextureManager::GetGamepadButtonIcon(v.modifierGpCode, st.buttonIconType);
+        }
+
+        // One keycap of a slot's hotkey row: up to 4 gating modifiers and 3 own keys (spec 022).
+        struct Keycap {
+            bool isGamepad{};
+            int code{-1};
+            bool gold{};
+            const TextureManager::Image* image{};  // nullptr: drawn as text (keyboard/mouse only)
+        };
+        constexpr int kMaxKeycaps = 7;
+
+        // Adds a keycap. A keyboard/mouse key without an image keeps its place and is drawn as its name (FR-006); a
+        // gamepad button without an image is left out, as before.
+        void AddKeycap(Keycap (&out)[kMaxKeycaps], int& count, bool isGamepad, int code, bool gold,
+                       ButtonIconType iconType) {
+            if (code < 0 || count >= kMaxKeycaps) return;
+            const auto& img = isGamepad ? TextureManager::GetGamepadButtonIcon(code, iconType)
+                                        : TextureManager::GetKeyboardIcon(code);
+            if (!img.valid() && isGamepad) return;
+            out[count++] = {isGamepad, code, gold, img.valid() ? &img : nullptr};
+        }
+
+        void DrawKeycap(ImDrawList* dl, const Keycap& k, ImVec2 mn, ImVec2 mx, ImU32 tint) {
+            if (k.image) {
+                dl->AddImage(reinterpret_cast<ImTextureID>(k.image->texture), mn, mx, {k.image->u0, k.image->v0},
+                             {k.image->u1, k.image->v1}, tint);
+                return;
+            }
+            const auto compact = KeyBadge::CompactName(k.code);
+            if (!compact.empty()) {
+                KeyBadge::DrawKeyText(dl, mn, mx, compact, tint);
+            } else {
+                KeyBadge::DrawKeyText(dl, mn, mx, KeyBadge::KeyName(k.code, !k.isGamepad), tint);
+            }
+        }
+
+        // Gold tint of the modifier keycaps, with the row's alpha.
+        ImU32 KeycapTint(bool gold, int alpha) {
+            return gold ? IM_COL32(255, 180, 0, alpha) : IM_COL32(255, 255, 255, alpha);
+        }
+
+        // A slot's keycap row on the displayed device (spec 022, R4): its gating modifiers in gold, then its own keys.
+        // A modifier is never drawn among the own keys. The widget's whole-HUD modifier is drawn on the slot too
+        // (gold) when the widget does not show it: in the popup, or with the widget set to Never.
+        int CollectSlotKeycaps(const SlotView& s, const HudView& v, bool includeWidgetModifier,
+                               Keycap (&out)[kMaxKeycaps]) {
+            const auto iconType = StyleConfig::Get().buttonIconType;
+            const bool kb = (iconType == ButtonIconType::Keyboard);
+            const auto& own = kb ? s.kbCodes : s.gpCodes;
+            const auto& modifiers = kb ? v.modifierKbCodes : v.modifierGpCodes;
+            const auto isModifier = [&](int c) { return std::ranges::find(modifiers, c) != modifiers.end(); };
+
+            if (!std::ranges::any_of(own, [&](int c) { return c >= 0 && !isModifier(c); })) return 0;
+
+            int count = 0;
+            const int widgetCode = kb ? v.modifierKbCode : v.modifierGpCode;
+            if (includeWidgetModifier) AddKeycap(out, count, !kb, widgetCode, true, iconType);
+            const auto& gating = kb ? s.gatingKbCodes : s.gatingGpCodes;
+            const int gatingCount = kb ? s.gatingKbCount : s.gatingGpCount;
+            for (int k = 0; k < gatingCount; ++k)
+                AddKeycap(out, count, !kb, gating[static_cast<std::size_t>(k)], true, iconType);
+            for (const int c : own)
+                if (!isModifier(c)) AddKeycap(out, count, !kb, c, false, iconType);
+            return count;
         }
     }
 
@@ -388,7 +453,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         if (!img.valid()) return;
         const float half = iconSize * 0.5f;
         dl->AddImage(reinterpret_cast<ImTextureID>(img.texture), {cx - half, cy - half}, {cx + half, cy + half},
-                     {0.f, 0.f}, {1.f, 1.f}, ComputeIconTint());
+                     {img.u0, img.v0}, {img.u1, img.v1}, ComputeIconTint());
     }
 
     void DrawCrackOverlay(ImDrawList* dl, ImVec2 center, float r) {
@@ -521,7 +586,90 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         if (!img.valid()) return;
         const float half = iconSize * 0.5f;
         dl->AddImage(reinterpret_cast<ImTextureID>(img.texture), {cx - half, cy - half}, {cx + half, cy + half},
-                     {0.f, 0.f}, {1.f, 1.f}, tint);
+                     {img.u0, img.v0}, {img.u1, img.v1}, tint);
+    }
+
+    SlotLocks LocksFor(const SlotView& s) {
+        // A two-handed spell is drawn as the full-slot icon (its ID goes in the shout argument).
+        return {!s.leftOwned, !s.rightOwned, s.isTwoHanded ? !s.leftOwned : !s.shoutOwned};
+    }
+
+    void DrawLockedOverlay(ImDrawList* dl, ImVec2 center, float size, ImU32 color) {
+        const float r = size;
+        dl->AddCircleFilled(center, r, IM_COL32(0, 0, 0, 70));
+
+        const ImU32 body = IM_COL32(56, 40, 18, 245);
+        const ImU32 keyhole = IM_COL32(22, 16, 8, 255);
+
+        dl->AddRectFilled({center.x - r * 0.55f, center.y - r * 0.02f}, {center.x + r * 0.55f, center.y + r * 0.62f},
+                          body, r * 0.16f);
+        dl->AddRect({center.x - r * 0.55f, center.y - r * 0.02f}, {center.x + r * 0.55f, center.y + r * 0.62f}, color,
+                    r * 0.16f, 0, r * 0.08f);
+
+        dl->PathArcTo({center.x, center.y - r * 0.02f}, r * 0.40f, std::numbers::pi_v<float>,
+                      2.f * std::numbers::pi_v<float>, 24);
+        dl->PathStroke(color, 0, r * 0.16f);
+
+        dl->AddCircleFilled({center.x, center.y + r * 0.28f}, r * 0.09f, keyhole, 12);
+        dl->AddLine({center.x, center.y + r * 0.28f}, {center.x, center.y + r * 0.45f}, keyhole, r * 0.05f);
+    }
+
+    namespace {
+        constexpr ImU32 kLockColor = IM_COL32(232, 196, 120, 255);
+
+        // Where the icons of a slot are drawn; DrawSlotContent and DrawSlotLocks share it.
+        struct IconCells {
+            enum class Kind { Empty, Full, Single, Offset, Grid } kind{Kind::Empty};
+            const RE::SpellItem* single{};
+        };
+
+        IconCells SlotIconCells(RE::SpellItem const* rSpell, RE::SpellItem const* lSpell, RE::FormID shoutFormID,
+                                bool forceOffset) {
+            using enum IconCells::Kind;
+            if (shoutFormID) return {Full, nullptr};
+            if (!rSpell && !lSpell) return {Empty, nullptr};
+            const bool sameSpell = rSpell && lSpell && (rSpell->GetFormID() == lSpell->GetFormID());
+            const bool onlyOne = (rSpell != nullptr) != (lSpell != nullptr);
+            // Two different spells as a 2x2 grid (spec 022, opt-in); off = the 1.7.2 drawing.
+            if (Style().twoSpellGrid && rSpell && lSpell && !sameSpell) return {Grid, nullptr};
+            if (!forceOffset && (sameSpell || onlyOne)) return {Single, rSpell ? rSpell : lSpell};
+            return {Offset, nullptr};
+        }
+
+        void DrawSlotLocks(ImDrawList* dl, ImVec2 center, float r, RE::SpellItem const* rSpell,
+                           RE::SpellItem const* lSpell, RE::FormID shoutFormID, bool forceOffset,
+                           const SlotLocks& locks) {
+            if (!locks.left && !locks.right && !locks.shout) return;
+            const auto& st = Style();
+            const float iconSize = r * st.iconSizeFactor;
+            const auto cells = SlotIconCells(rSpell, lSpell, shoutFormID, forceOffset);
+            switch (cells.kind) {
+                case IconCells::Kind::Full:
+                    if (locks.shout) DrawLockedOverlay(dl, center, iconSize * 0.6f, kLockColor);
+                    break;
+                case IconCells::Kind::Single:
+                    if (cells.single == rSpell ? locks.right : locks.left)
+                        DrawLockedOverlay(dl, center, iconSize * 0.5f, kLockColor);
+                    break;
+                case IconCells::Kind::Offset: {
+                    const float off = r * st.iconOffsetFactor;
+                    if (rSpell && locks.right)
+                        DrawLockedOverlay(dl, {center.x + off, center.y}, iconSize * 0.4f, kLockColor);
+                    if (lSpell && locks.left)
+                        DrawLockedOverlay(dl, {center.x - off, center.y}, iconSize * 0.4f, kLockColor);
+                    break;
+                }
+                case IconCells::Kind::Grid: {
+                    const float half = r * 0.5f;
+                    const float lockR = r * st.iconSizeFactor * 0.4f;
+                    if (locks.left) DrawLockedOverlay(dl, {center.x - half, center.y - half}, lockR, kLockColor);
+                    if (locks.right) DrawLockedOverlay(dl, {center.x + half, center.y - half}, lockR, kLockColor);
+                    break;
+                }
+                case IconCells::Kind::Empty:
+                    break;
+            }
+        }
     }
 
     static void DrawSlotContent(ImDrawList* dl, ImVec2 center, float r, bool isActive, RE::SpellItem const* rSpell,
@@ -544,7 +692,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
             if (bgImg.valid()) {
                 dl->AddImage(reinterpret_cast<ImTextureID>(bgImg.texture), {center.x - r, center.y - r},
-                             {center.x + r, center.y + r}, {0.f, 0.f}, {1.f, 1.f},
+                             {center.x + r, center.y + r}, {bgImg.u0, bgImg.v0}, {bgImg.u1, bgImg.v1},
                              IM_COL32(255, 255, 255, static_cast<int>(255.0f * alphaMul)));
             } else {
                 FillSlotShape(dl, center, r, MulAlpha(isActive ? st.slotBgActive : st.slotBgInactive, alphaMul));
@@ -561,16 +709,29 @@ namespace IntegratedMagic::HUD::SlotDrawer {
             if (img.valid()) {
                 const float half = iconSize * 0.6f;
                 dl->AddImage(reinterpret_cast<ImTextureID>(img.texture), {center.x - half, center.y - half},
-                             {center.x + half, center.y + half}, {0.f, 0.f}, {1.f, 1.f}, iconTint);
+                             {center.x + half, center.y + half}, {img.u0, img.v0}, {img.u1, img.v1}, iconTint);
             }
         } else {
             const float off = r * st.iconOffsetFactor;
-            const bool sameSpell = rSpell && lSpell && (rSpell->GetFormID() == lSpell->GetFormID());
-            const bool onlyOne = (rSpell != nullptr) != (lSpell != nullptr);
+            const auto cells = SlotIconCells(rSpell, lSpell, shoutFormID, forceOffset);
 
-            if (!forceOffset && (sameSpell || onlyOne)) {
-                const RE::SpellItem* sp = rSpell ? rSpell : lSpell;
-                DrawSpellIconTinted(dl, sp, center.x, center.y, iconSize, iconTint);
+            if (cells.kind == IconCells::Kind::Grid) {
+                // Each cell a quarter of the slot: spell icons on top (left hand, right hand), their type icons below.
+                const float half = r * 0.5f;
+                const float cellIcon = r * st.iconSizeFactor;
+                DrawSpellIconTinted(dl, lSpell, center.x - half, center.y - half, cellIcon, iconTint);
+                DrawSpellIconTinted(dl, rSpell, center.x + half, center.y - half, cellIcon, iconTint);
+                const auto drawType = [&](const RE::SpellItem* spell, float cx, float cy) {
+                    const auto& img = TextureManager::GetTypeIcon(spell);
+                    if (!img.valid()) return;
+                    const float h = cellIcon * 0.5f;
+                    dl->AddImage(reinterpret_cast<ImTextureID>(img.texture), {cx - h, cy - h}, {cx + h, cy + h},
+                                 {img.u0, img.v0}, {img.u1, img.v1}, iconTint);
+                };
+                drawType(lSpell, center.x - half, center.y + half);
+                drawType(rSpell, center.x + half, center.y + half);
+            } else if (cells.kind == IconCells::Kind::Single) {
+                DrawSpellIconTinted(dl, cells.single, center.x, center.y, iconSize, iconTint);
             } else {
                 if (rSpell) DrawSpellIconTinted(dl, rSpell, center.x + off, center.y, iconSize, iconTint);
                 if (lSpell) DrawSpellIconTinted(dl, lSpell, center.x - off, center.y, iconSize, iconTint);
@@ -580,7 +741,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
     void DrawSlotVisual(ImDrawList* dl, ImVec2 center, float r, bool isActive, RE::SpellItem const* rSpell,
                         RE::SpellItem const* lSpell, RE::FormID shoutFormID, bool forceOffset, bool canCast,
-                        bool onCooldown, float cooldownProgress) {
+                        bool onCooldown, float cooldownProgress, const SlotLocks& locks) {
         if (isActive) {
             DrawGlowShape(dl, center, r, SpellGlow(rSpell));
             DrawGlowShape(dl, center, r, SpellGlow(lSpell));
@@ -601,6 +762,9 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         } else {
             DrawSlotContent(dl, center, r, isActive, rSpell, lSpell, shoutFormID, forceOffset, 1.0f);
         }
+
+        // The lock over each form the character does not have, on top of the unavailable look (spec 022).
+        DrawSlotLocks(dl, center, r, rSpell, lSpell, shoutFormID, forceOffset, locks);
 
         const auto& st = Style();
 
@@ -668,51 +832,28 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         const float iconSz = r * 2.f;
         const ImVec2 pos = {c.x + st.modifierWidgetOffsetX, c.y + st.modifierWidgetOffsetY};
         dl->AddImage(reinterpret_cast<ImTextureID>(icon.texture), {pos.x - iconSz * 0.5f, pos.y - iconSz * 0.5f},
-                     {pos.x + iconSz * 0.5f, pos.y + iconSz * 0.5f}, {0.f, 0.f}, {1.f, 1.f},
+                     {pos.x + iconSz * 0.5f, pos.y + iconSz * 0.5f}, {icon.u0, icon.v0}, {icon.u1, icon.v1},
                      IM_COL32(255, 255, 255, alpha));
     }
 
-    void DrawSlotHotkeyIcons(ImDrawList* dl, ImVec2 center, float slotR, const SlotView& s, float extraUpOffset) {
-        const auto& st = StyleConfig::Get();
-        const auto iconType = st.buttonIconType;
-
+    void DrawSlotHotkeyIcons(ImDrawList* dl, ImVec2 center, float slotR, const SlotView& s, const HudView& v,
+                             float extraUpOffset) {
         constexpr float kIconSize = 28.f;
         constexpr float kSpacing = 2.f;
         constexpr float kMarginY = 4.f;
 
-        struct KeyEntry {
-            bool isGamepad;
-            int code;
-        };
-        KeyEntry keys[3]{};
-        int keyCount = 0;
+        // The popup has no modifier widget: the whole-HUD modifier is drawn on each slot.
+        Keycap keys[kMaxKeycaps]{};
+        const int count = CollectSlotKeycaps(s, v, true, keys);
+        if (count == 0) return;
 
-        if (iconType == ButtonIconType::Keyboard) {
-            for (int c : s.kbCodes)
-                if (c >= 0 && keyCount < 3) keys[keyCount++] = {false, c};
-        } else {
-            for (int c : s.gpCodes)
-                if (c >= 0 && keyCount < 3) keys[keyCount++] = {true, c};
-        }
-        if (keyCount == 0) return;
-
-        const TextureManager::Image* imgs[3]{};
-        int validCount = 0;
-        for (int k = 0; k < keyCount; ++k) {
-            const auto& img = keys[k].isGamepad ? TextureManager::GetGamepadButtonIcon(keys[k].code, iconType)
-                                                : TextureManager::GetKeyboardIcon(keys[k].code);
-            if (img.valid()) imgs[validCount++] = &img;
-        }
-        if (validCount == 0) return;
-
-        const float totalW = validCount * kIconSize + (validCount - 1) * kSpacing;
+        const float totalW = count * kIconSize + (count - 1) * kSpacing;
         const float startX = center.x - totalW * 0.5f;
         const float startY = center.y - slotR - kMarginY - kIconSize - extraUpOffset;
 
-        for (int k = 0; k < validCount; ++k) {
+        for (int k = 0; k < count; ++k) {
             const float x = startX + k * (kIconSize + kSpacing);
-            dl->AddImage(reinterpret_cast<ImTextureID>(imgs[k]->texture), {x, startY},
-                         {x + kIconSize, startY + kIconSize}, {0.f, 0.f}, {1.f, 1.f}, IM_COL32(255, 255, 255, 255));
+            DrawKeycap(dl, keys[k], {x, startY}, {x + kIconSize, startY + kIconSize}, KeycapTint(keys[k].gold, 255));
         }
     }
 
@@ -721,39 +862,10 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         if (alpha <= 0.f) return;
 
         const auto& st = StyleConfig::Get();
-        const auto iconType = st.buttonIconType;
-        const int modPos = (iconType == ButtonIconType::Keyboard) ? v.modifierKbPos : v.modifierGpPos;
-        const bool suppressMod = (st.modifierWidgetVisibility != ModifierWidgetVisibility::Never) && (modPos > 0);
 
-        struct KeyEntry {
-            bool isGamepad;
-            int code;
-        };
-        KeyEntry keys[3]{};
-        int keyCount = 0;
-
-        if (iconType == ButtonIconType::Keyboard) {
-            for (int k = 0; k < 3; ++k) {
-                if (s.kbCodes[k] < 0) continue;
-                if (suppressMod && (k + 1) == modPos) continue;
-                if (keyCount < 3) keys[keyCount++] = {false, s.kbCodes[k]};
-            }
-        } else {
-            for (int k = 0; k < 3; ++k) {
-                if (s.gpCodes[k] < 0) continue;
-                if (suppressMod && (k + 1) == modPos) continue;
-                if (keyCount < 3) keys[keyCount++] = {true, s.gpCodes[k]};
-            }
-        }
-        if (keyCount == 0) return;
-
-        const TextureManager::Image* imgs[3]{};
-        int validCount = 0;
-        for (int k = 0; k < keyCount; ++k) {
-            const auto& img = keys[k].isGamepad ? TextureManager::GetGamepadButtonIcon(keys[k].code, iconType)
-                                                : TextureManager::GetKeyboardIcon(keys[k].code);
-            if (img.valid()) imgs[validCount++] = &img;
-        }
+        Keycap keys[kMaxKeycaps]{};
+        const int validCount =
+            CollectSlotKeycaps(s, v, st.modifierWidgetVisibility == ModifierWidgetVisibility::Never, keys);
         if (validCount == 0) return;
 
         const float iconSize = st.buttonLabelIconSize;
@@ -818,11 +930,10 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         startX += st.buttonLabelOffsetX;
         startY += st.buttonLabelOffsetY;
 
-        const ImU32 tint = IM_COL32(255, 255, 255, static_cast<int>(alpha * 255.f));
+        const int alpha255 = static_cast<int>(alpha * 255.f);
         for (int k = 0; k < validCount; ++k) {
             const float x = startX + k * (iconSize + spacing);
-            dl->AddImage(reinterpret_cast<ImTextureID>(imgs[k]->texture), {x, startY},
-                         {x + iconSize, startY + iconSize}, {0.f, 0.f}, {1.f, 1.f}, tint);
+            DrawKeycap(dl, keys[k], {x, startY}, {x + iconSize, startY + iconSize}, KeycapTint(keys[k].gold, alpha255));
         }
     }
 
@@ -832,9 +943,13 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         const auto& st = Style();
         const int n = std::min(v.slotCount, static_cast<int>(v.slots.size()));
         const int activeSlot = v.activeSlot;
-        const bool modHeld = !v.spellSystemActive && v.modifierHeld;
+        // Spec 022: only the slots whose modifiers are held grow and show their "On modifier" labels.
+        std::uint64_t modifierMask = 0;
+        if (!v.spellSystemActive)
+            for (int i = 0; i < n; ++i)
+                if (v.slots[i].modifierDown) modifierMask |= (1ull << static_cast<unsigned>(i));
 
-        SlotAnimator::Update(n, activeSlot, modHeld, st.hudLayout, st.gridColumns);
+        SlotAnimator::Update(n, activeSlot, modifierMask, st.hudLayout, st.gridColumns);
 
         static float s_labelAlpha[SlotLayout::kMaxSlots]{};
         {
@@ -858,7 +973,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
                         target = 1.f;
                         break;
                     case ButtonLabelVisibility::OnModifier:
-                        target = (modHeld && !slotActive) ? 1.f : 0.f;
+                        target = (v.slots[i].modifierDown && !slotActive) ? 1.f : 0.f;
                         break;
                 }
                 s_labelAlpha[i] += (target - s_labelAlpha[i]) * std::min(dt * fadeSpeed, 1.f);
@@ -953,7 +1068,8 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
         const float scalePad = (SlotAnimator::MaxPossibleScale() - 1.f) * st.slotRadius + kGlowPad;
         const LayoutVec2 baseHalf =
-            SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.gridColumns);
+            SlotLayout::BoundingHalf(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.slotSpacingX, st.slotSpacingY,
+                                     st.gridColumns);
 
         // The slot layout alone determines the HUD anchor. Spell labels use a full-screen clip rect and may extend
         // past the display edge, so changing their padding or font size never moves the slots themselves.
@@ -964,7 +1080,8 @@ namespace IntegratedMagic::HUD::SlotDrawer {
         const ImVec2 hudOrigin = ComputeHudCenter(fakeIo, {stableHalf.x, stableHalf.y});
 
         LayoutVec2 relPos[SlotLayout::kMaxSlots]{};
-        SlotLayout::Compute(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.gridColumns, relPos);
+        SlotLayout::Compute(st.hudLayout, n, st.slotRadius, st.slotSpacing, st.slotSpacingX, st.slotSpacingY,
+                            st.gridColumns, relPos);
 
         float slotScale[SlotLayout::kMaxSlots]{};
         float slotRadiusFinal[SlotLayout::kMaxSlots]{};
@@ -1050,7 +1167,7 @@ namespace IntegratedMagic::HUD::SlotDrawer {
 
             DrawSlotVisual(dl, center, slotR, active, sv.isTwoHanded ? nullptr : sv.rightSpell,
                            sv.isTwoHanded ? nullptr : sv.leftSpell, sv.isTwoHanded ? sv.leftSpellID : sv.shoutFormID,
-                           false, canCast, sv.onCooldown, sv.cooldownProgress);
+                           false, canCast, sv.onCooldown, sv.cooldownProgress, LocksFor(sv));
 
             if (st.showSpellNamesInHud && !v.spellSystemActive) {
                 const ImVec2 toCenter = [&]() -> ImVec2 {

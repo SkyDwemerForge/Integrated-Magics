@@ -64,6 +64,8 @@ namespace Application {
         // Separate shout cooldowns (spec 013, R7): drops every running shout cooldown; the next unpaused frame seeds
         // from the game's timer (load, new game, patch off).
         void ClearShoutCooldowns(ShoutSyncReason reason) const;
+        // Ends the active session through the forced exit, gear restored (spec 022: a preset import waits for it).
+        void ForceExitSession() const;
 
     private:
         SpellSystemController() = default;

@@ -17,17 +17,19 @@ namespace IntegratedMagic {
         static constexpr int kMaxSlots = 64;
         static constexpr float kPI = std::numbers::pi_v<float>;
 
-        static void Compute(HudLayoutType type, int n, float slotRadius, float spacing, int gridColumns,
-                            LayoutVec2* out) {
+        // `extraX` / `extraY` (spec 022): extra spacing added to `spacing`, horizontal X, vertical Y, grid both; the
+        // circular layout ignores them.
+        static void Compute(HudLayoutType type, int n, float slotRadius, float spacing, float extraX, float extraY,
+                            int gridColumns, LayoutVec2* out) {
             switch (type) {
                 case HudLayoutType::Horizontal:
-                    ComputeLinear(n, slotRadius, spacing, false, out);
+                    ComputeLinear(n, slotRadius, spacing + extraX, false, out);
                     break;
                 case HudLayoutType::Vertical:
-                    ComputeLinear(n, slotRadius, spacing, true, out);
+                    ComputeLinear(n, slotRadius, spacing + extraY, true, out);
                     break;
                 case HudLayoutType::Grid:
-                    ComputeGrid(n, slotRadius, spacing, gridColumns, out);
+                    ComputeGrid(n, slotRadius, spacing + extraX, spacing + extraY, gridColumns, out);
                     break;
                 case HudLayoutType::Circular:
                 default:
@@ -36,17 +38,18 @@ namespace IntegratedMagic {
             }
         }
 
-        static LayoutVec2 BoundingHalf(HudLayoutType type, int n, float slotRadius, float spacing, int gridColumns) {
+        static LayoutVec2 BoundingHalf(HudLayoutType type, int n, float slotRadius, float spacing, float extraX,
+                                       float extraY, int gridColumns) {
             switch (type) {
                 case HudLayoutType::Horizontal:
-                    return {LinearExtent(n, slotRadius, spacing) * 0.5f, slotRadius};
+                    return {LinearExtent(n, slotRadius, spacing + extraX) * 0.5f, slotRadius};
                 case HudLayoutType::Vertical:
-                    return {slotRadius, LinearExtent(n, slotRadius, spacing) * 0.5f};
+                    return {slotRadius, LinearExtent(n, slotRadius, spacing + extraY) * 0.5f};
                 case HudLayoutType::Grid: {
                     const int cols = std::max(1, std::min(gridColumns, n));
                     const int rows = (n + cols - 1) / cols;
-                    return {LinearExtent(cols, slotRadius, spacing) * 0.5f,
-                            LinearExtent(rows, slotRadius, spacing) * 0.5f};
+                    return {LinearExtent(cols, slotRadius, spacing + extraX) * 0.5f,
+                            LinearExtent(rows, slotRadius, spacing + extraY) * 0.5f};
                 }
                 case HudLayoutType::Circular:
                 default: {
@@ -87,11 +90,12 @@ namespace IntegratedMagic {
             }
         }
 
-        static void ComputeGrid(int n, float slotRadius, float spacing, int gridColumns, LayoutVec2* out) {
+        static void ComputeGrid(int n, float slotRadius, float spacingX, float spacingY, int gridColumns,
+                                LayoutVec2* out) {
             const int cols = std::max(1, std::min(gridColumns, n));
             const int rows = (n + cols - 1) / cols;
-            const float stepX = slotRadius * 2.f + spacing;
-            const float stepY = slotRadius * 2.f + spacing;
+            const float stepX = slotRadius * 2.f + spacingX;
+            const float stepY = slotRadius * 2.f + spacingY;
             const float startX = -stepX * static_cast<float>(cols - 1) * 0.5f;
             const float startY = -stepY * static_cast<float>(rows - 1) * 0.5f;
             for (int i = 0; i < n; ++i) {

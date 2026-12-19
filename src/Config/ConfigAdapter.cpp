@@ -18,6 +18,8 @@ namespace IntegratedMagic::Config {
 
     int MagicConfigAdapter::SlotCount() const { return static_cast<int>(Cfg().SlotCount()); }
 
+    std::string MagicConfigAdapter::Language() const { return Cfg().language; }
+
     std::uint32_t MagicConfigAdapter::GetSpell(int slot, bool leftHand) const {
         if (slot < 0 || static_cast<std::uint32_t>(slot) >= Cfg().SlotCount()) return 0u;
         const auto idx = static_cast<std::size_t>(slot);
@@ -109,10 +111,11 @@ namespace IntegratedMagic::Config {
              ic.GamepadButton3.load(std::memory_order_relaxed)}};
     }
 
-    int MagicConfigAdapter::ModifierKbPosition() const { return Cfg().modifierKeyboardPosition; }
-    int MagicConfigAdapter::ModifierGpPosition() const { return Cfg().modifierGamepadPosition; }
+    IInputBindings::Modifiers MagicConfigAdapter::ModifierKb() const { return Cfg().modifierKeyboard; }
+    IInputBindings::Modifiers MagicConfigAdapter::ModifierGp() const { return Cfg().modifierGamepad; }
     bool MagicConfigAdapter::RequireExclusiveHotkey() const { return Cfg().requireExclusiveHotkeyPatch; }
     bool MagicConfigAdapter::PressBothAtSame() const { return Cfg().pressBothAtSamePatch; }
+    bool MagicConfigAdapter::RequireWeaponDrawn() const { return Cfg().requireWeaponDrawnPatch; }
 
     bool MagicConfigAdapter::FlagSet(HudVisibilityFlag f) const {
         return Cfg().HudFlagSet(static_cast<IntegratedMagic::HudVisibilityFlag>(f));

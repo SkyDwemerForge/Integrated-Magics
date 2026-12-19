@@ -69,9 +69,9 @@ namespace Input::detail {
         std::array<SlotDown, kInputMaxSlots> down{};
         std::uint64_t now = 0;
         for (int s = 0; s < n; ++s) {
-            const auto& hk = cache.slots[static_cast<std::size_t>(s)];
             auto& d = down[static_cast<std::size_t>(s)];
-            d = {ComboDown(hk.kb, keys.kbDown), ComboDown(hk.gp, keys.gpDown)};
+            // Modifier gating applies to quick bind too (spec 022): Shift held assigns only Shift's slots.
+            d = {SlotComboDownGated(s, false, cache, keys), SlotComboDownGated(s, true, cache, keys)};
             if (d.kb || d.gp) now |= Bit(s);
         }
 

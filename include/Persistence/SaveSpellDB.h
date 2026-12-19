@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Persistence/AutoSwitchBinding.h"
+
 namespace IntegratedMagic {
     struct TransparentSaveKeyHash {
         using is_transparent = void;
@@ -43,6 +45,11 @@ namespace IntegratedMagic {
         bool TryGetNormalized(std::string_view normalizedKey, SaveSpellSlots& out) const;
         void EraseNormalized(std::string_view normalizedKey);
 
+        // The save's preset auto-switch settings (spec 022 amendment), stored with its slots but apart from them, so
+        // a slot Upsert never drops them. Erase removes both.
+        void SetAutoSwitch(std::string_view saveKey, std::vector<AutoSwitchBinding> bindings);
+        bool TryGetAutoSwitch(std::string_view saveKey, std::vector<AutoSwitchBinding>& out) const;
+
         static std::string NormalizeKeyCopy(std::string_view key);
         static std::filesystem::path JsonPath();
         static std::string NormalizeKey(std::string key);
@@ -53,5 +60,7 @@ namespace IntegratedMagic {
         mutable std::mutex _mtx;
 
         std::unordered_map<std::string, SaveSpellSlots, TransparentSaveKeyHash, std::equal_to<>> _bySave;
+        std::unordered_map<std::string, std::vector<AutoSwitchBinding>, TransparentSaveKeyHash, std::equal_to<>>
+            _autoSwitchBySave;
     };
 }

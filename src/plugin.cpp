@@ -6,14 +6,18 @@
 #include "Adapters/Outbound/AttackDelivery.h"
 #include "Adapters/Outbound/SyntheticInput.h"
 #include "Application/InputController.h"
+#include "Application/PresetController.h"
 #include "Application/SpellSystemController.h"
 #include "Config/ConfigAdapter.h"
 #include "Config/StyleConfig.h"
 #include "Hooks.h"
 #include "PCH.h"
+#include "Persistence/CurrentSave.h"
+#include "Persistence/PresetDB.h"
 #include "Persistence/SaveSpellDB.h"
 #include "Persistence/SpellCooldownFile.h"
 #include "Persistence/SpellSettingsDB.h"
+#include "UI/LanguageFont.h"
 #include "UI/Menu.h"
 #include "UI/Strings.h"
 #include "UI/TextureManager.h"
@@ -124,12 +128,25 @@ namespace {
                 break;
             }
             case SKSE::MessagingInterface::kDataLoaded: {
-                IntegratedMagic::Strings::Load();
+                // Spec 023: the config first, for the saved language; then the language files (MENU::Register
+                // below reads SectionName).
                 IntegratedMagic::GetMagicConfig().Load();
+                {
+                    const auto& cfg = IntegratedMagic::GetMagicConfig();
+                    IntegratedMagic::Strings::LoadLanguages(cfg.languageSaved ? cfg.language : std::string{});
+                    // The language's font for the HUD, read now (a load event); the atlas swaps it in.
+                    const auto* lang = IntegratedMagic::Strings::Active();
+                    FontLoader::SetLanguageFont(lang ? lang->font : std::string{},
+                                                IntegratedMagic::Strings::ActiveGlyphText(), false);
+                }
                 IntegratedMagic::SpellSettingsDB::Get().Load();
                 IntegratedMagic::SpellCooldownFile::Get().Load();
                 // Wheeler custom icons (spec 016): the folder is listed once, now that the plugins are loaded.
                 IntegratedMagic::TextureManager::IndexWheelerIcons();
+                // Icon atlases (spec 022): the CSVs are read now, each DDS on first use.
+                IntegratedMagic::TextureManager::IndexAtlases();
+                // Presets with auto-switch (spec 022): read once here, so the frame path reads no file.
+                IntegratedMagic::PresetDB::Get().RebuildAutoSwitchIndex();
                 DetectShoutCooldownConflict();
                 IntegratedMagic::MENU::Register();
                 Application::InputController::Get().OnConfigChanged();
@@ -139,6 +156,9 @@ namespace {
                 break;
             }
             case SKSE::MessagingInterface::kPostLoadGame: {
+                // Chosen icons are keyed by FormID, which a new load order can change (spec 022).
+                IntegratedMagic::TextureManager::InvalidateIconChoices();
+                Application::PresetController::Get().Reset();
                 // Spell cooldowns are not saved: every load starts with none (spec 012, FR-013).
                 Application::SpellSystemController::Get().ClearSpellCooldowns("load");
                 Application::SpellSystemController::Get().ClearShoutCooldowns(Application::ShoutSyncReason::Load);
@@ -177,6 +197,12 @@ namespace {
 
                         ApplySlotsToConfig(IntegratedMagic::SaveSpellSlots{});
                     }
+
+                    // The save's own preset auto-switch settings (none for a save that never set one).
+                    std::vector<IntegratedMagic::AutoSwitchBinding> bindings;
+                    IntegratedMagic::SaveSpellDB::Get().TryGetAutoSwitch(g_currentEssPath, bindings);
+                    MAGIC_DEBUG_LOG("[SaveLoad] preset auto-switch settings: {}", bindings.size());
+                    IntegratedMagic::PresetDB::Get().SetSaveAutoSwitch(std::move(bindings));
                 }
 
                 else {
@@ -204,6 +230,8 @@ namespace {
                                     slots.right.size(), slots.shout.size());
 
                     IntegratedMagic::SaveSpellDB::Get().Upsert(key, slots);
+                    IntegratedMagic::SaveSpellDB::Get().SetAutoSwitch(
+                        key, IntegratedMagic::PresetDB::Get().SaveAutoSwitch());
                     IntegratedMagic::SaveSpellDB::Get().SaveToDisk();
                 }
                 break;
@@ -234,6 +262,9 @@ namespace {
                 IntegratedMagic::Config::MagicConfigAdapter::Get().ClearSlots();
                 g_pendingEssPath.clear();
                 g_currentEssPath.clear();
+                Application::PresetController::Get().Reset();
+                // A new character starts with no preset auto-switch either.
+                IntegratedMagic::PresetDB::Get().SetSaveAutoSwitch({});
                 MAGIC_DEBUG_LOG("[SaveLoad] kNewGame: slots cleared, save key reset");
                 break;
             }
@@ -402,6 +433,8 @@ namespace {
     }
 #endif
 }
+
+std::string IntegratedMagic::CurrentSaveKey() { return g_currentEssPath; }
 
 SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse) {
 #ifdef MAGIC_DEBUG_LOGGING

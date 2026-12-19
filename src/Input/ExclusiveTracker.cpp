@@ -127,7 +127,7 @@ namespace Input::detail {
 
         // Does `b` beat `a` on one device? A strictly longer containing combo wins; for identical combos the lower slot
         // wins, but only between two slots rising in the same frame (spec 004, research R4, FR-009).
-        [[nodiscard]] bool BeatsOnDevice(const std::array<int, 3>& ca, const std::array<int, 3>& cb, bool bothDown,
+        [[nodiscard]] bool BeatsOnDevice(const Combo& ca, const Combo& cb, bool bothDown,
                                          bool bRising, bool bLower, bool& identical) {
             if (!bothDown) return false;
             if (ComboStrictSubset(ca, cb)) {
@@ -579,8 +579,9 @@ namespace Input::detail {
         for (int slot = 0; slot < n; ++slot) {
             const auto s = static_cast<std::size_t>(slot);
             const auto& hk = cache.slots[s];
-            kbArr[s] = ComboDown(hk.kb, keys.kbDown);
-            gpArr[s] = ComboDown(hk.gp, keys.gpDown);
+            // A held modifier that does not gate this slot freezes it (spec 022, contracts/input-gating.md §2).
+            kbArr[s] = SlotComboDownGated(slot, false, cache, keys);
+            gpArr[s] = SlotComboDownGated(slot, true, cache, keys);
             rawArr[s] = kbArr[s] || gpArr[s];
             prevArr[s] = slots.slotDown[s].load(std::memory_order_relaxed);
             accArr[s] = ComputeSlotAcceptance(slot, hk, kbArr[s], gpArr[s], prevArr[s], dt, excl, slots, keys, patches,

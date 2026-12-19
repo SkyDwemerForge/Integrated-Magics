@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <string_view>
 #include <vector>
 
 #include "Shared/FontConfig.h"
@@ -13,6 +15,8 @@ namespace IntegratedMagic {
         Horizontal = 1,
         Vertical = 2,
         Grid = 3,
+        // Popup only: the popup uses the HUD's layout. A HUD layout read as Follow is treated as Circular (spec 022).
+        Follow = 4,
     };
 
     enum class HudAnchor : std::uint8_t {
@@ -100,6 +104,15 @@ namespace IntegratedMagic {
         return std::clamp(rounded, kSpellNameScaleMin, kSpellNameScaleMax);
     }
 
+    // Extra spacing between HUD slots (spec 022, slice S4), in pixels.
+    inline constexpr float kSlotSpacingExtraMax = 200.f;
+    inline float NormalizeSlotSpacingExtra(float s) {
+        if (std::isnan(s)) return 0.f;
+        return std::clamp(s, 0.f, kSlotSpacingExtraMax);
+    }
+
+    struct StyleIniView;  // the parsed file, defined in StyleConfig.cpp
+
     struct StyleConfig {
         FontConfig font;
         SlotShapeConfig slotShape;
@@ -127,6 +140,12 @@ namespace IntegratedMagic {
         HudLayoutType hudLayout = HudLayoutType::Circular;
         float slotSpacing = 8.f;
         int gridColumns = 2;
+        // Extra spacing added to the HUD layout (spec 022): horizontal adds X, vertical Y, grid both, circular none.
+        // Clamped 0-200 on load and edit (NormalizeSlotSpacingExtra).
+        float slotSpacingX = 0.f;
+        float slotSpacingY = 0.f;
+        // Two-spell slots drawn as a 2x2 grid: spell icons on top, their type icons below (spec 022).
+        bool twoSpellGrid = false;
 
         bool useTextureForSlotBg = false;
         bool showSpellNamesInHud = false;
@@ -211,6 +230,14 @@ namespace IntegratedMagic {
         void Load();
         void Save();
 
+        // The file Load and Save use (spec 022, presets read and write it too).
+        static std::filesystem::path IniPath();
+        // Applies the values of an ini text (a preset's theme) to Get(), without reading the file. Keys missing from
+        // the text keep their current values.
+        static void ApplyIniText(std::string_view text);
+        // A copy of Get() with an ini text applied, Get() left untouched (the preset preview draws a preset's theme).
+        [[nodiscard]] static StyleConfig FromIniText(std::string_view text);
+
         static StyleConfig& Get() {
             static StyleConfig inst;
             return inst;
@@ -218,5 +245,6 @@ namespace IntegratedMagic {
 
     private:
         StyleConfig() = default;
+        void ApplyIni(const StyleIniView& view);
     };
 }

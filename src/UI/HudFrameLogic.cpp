@@ -1,5 +1,8 @@
 #include "UI/HudFrameLogic.h"
 
+#include <algorithm>
+#include <array>
+
 #include "Config/ConfigAdapter.h"
 #include "Config/Slots.h"
 #include "Domain/SpellCooldowns.h"
@@ -8,6 +11,7 @@
 #include "Shared/Hand.h"
 #include "Shared/HoveredFormState.h"
 #include "Shared/HudIntents.h"
+#include "Shared/KnownForms.h"
 #include "Shared/SlotMutation.h"
 #include "Shared/SpellClassify.h"
 #include "UI/HudState.h"
@@ -16,6 +20,38 @@
 namespace IntegratedMagic::HUD {
 
     namespace {
+        using Modifiers = Config::IInputBindings::Modifiers;
+        using ViewCodes = std::array<int, kMaxViewModifiers>;
+
+        bool HasCode(const ViewCodes& codes, int code) { return std::ranges::find(codes, code) != codes.end(); }
+
+        // Every modifier code of a device, and the widget's one: the first whole-HUD modifier (spec 022, R4).
+        void FillModifierCodes(const Modifiers& mods, int& widgetCode, ViewCodes& all) {
+            widgetCode = -1;
+            all.fill(-1);
+            std::size_t k = 0;
+            for (const auto& m : mods) {
+                if (!m.Used()) continue;
+                if (widgetCode < 0 && m.WholeHud()) widgetCode = m.code;
+                if (!HasCode(all, m.code) && k < all.size()) all[k++] = m.code;
+            }
+        }
+
+        // The modifiers that gate `slot`, other than the widget's, for the gold keycaps. None when the slot has no own
+        // key on the device: it has no combo there (contracts/input-gating.md §1).
+        int FillGatingCodes(const Modifiers& mods, int widgetCode, const ViewCodes& all, const std::array<int, 3>& own,
+                            int slot, int slotCount, ViewCodes& out) {
+            out.fill(-1);
+            const bool hasOwn = std::ranges::any_of(own, [&](int c) { return c >= 0 && !HasCode(all, c); });
+            if (!hasOwn) return 0;
+            int count = 0;
+            for (const auto& m : mods) {
+                if (!m.Used() || m.code == widgetCode || !m.InRange(slot, slotCount) || HasCode(out, m.code)) continue;
+                if (count < kMaxViewModifiers) out[static_cast<std::size_t>(count++)] = m.code;
+            }
+            return count;
+        }
+
         void ApplySlotMutation(const SlotMutation& m) {
             if (m.leftSpell) Slots::SetSlotSpell(m.slot, Hand::Left, *m.leftSpell, true);
             if (m.rightSpell) Slots::SetSlotSpell(m.slot, Hand::Right, *m.rightSpell, true);
@@ -132,14 +168,16 @@ namespace IntegratedMagic::HUD {
 
     void FillHudViewFromConfig(HudView& v) {
         const auto& cfg = Config::MagicConfigAdapter::Get();
-        v.modifierKbPos = cfg.ModifierKbPosition();
-        v.modifierGpPos = cfg.ModifierGpPosition();
+        const auto modKb = cfg.ModifierKb();
+        const auto modGp = cfg.ModifierGp();
+        FillModifierCodes(modKb, v.modifierKbCode, v.modifierKbCodes);
+        FillModifierCodes(modGp, v.modifierGpCode, v.modifierGpCodes);
 
-        if (v.slotCount > 0) {
-            const auto bind0 = cfg.GetSlotBinding(0);
-            if (v.modifierKbPos > 0) v.modifierKbCode = bind0.kb[v.modifierKbPos - 1];
-            if (v.modifierGpPos > 0) v.modifierGpCode = bind0.gp[v.modifierGpPos - 1];
-        }
+        // The lock mark per form (spec 022): the same ownership test as the slot gate (spec 018).
+        const auto* player = RE::PlayerCharacter::GetSingleton();
+        const auto spellOwned = [player](const RE::SpellItem* spell) {
+            return !spell || !player || PlayerHasSpell(player, spell) == OwnershipReason::Owned;
+        };
 
         const int n = std::min(v.slotCount, kMaxViewSlots);
         for (int i = 0; i < n; ++i) {
@@ -162,9 +200,23 @@ namespace IntegratedMagic::HUD {
                 s.labelForm = s.leftSpell;
             }
 
+            s.leftOwned = spellOwned(s.leftSpell);
+            s.rightOwned = spellOwned(s.rightSpell);
+            s.shoutOwned = true;
+            if (shID && player) {
+                if (const auto* shout = s.labelForm ? s.labelForm->As<RE::TESShout>() : nullptr)
+                    s.shoutOwned = PlayerCanUseShout(player, shout) == OwnershipReason::Owned;
+                else if (const auto* power = s.labelForm ? s.labelForm->As<RE::SpellItem>() : nullptr)
+                    s.shoutOwned = spellOwned(power);
+            }
+
             const auto b = cfg.GetSlotBinding(i);
             s.kbCodes = {b.kb[0], b.kb[1], b.kb[2]};
             s.gpCodes = {b.gp[0], b.gp[1], b.gp[2]};
+            s.gatingKbCount = FillGatingCodes(modKb, v.modifierKbCode, v.modifierKbCodes, s.kbCodes, i, v.slotCount,
+                                              s.gatingKbCodes);
+            s.gatingGpCount = FillGatingCodes(modGp, v.modifierGpCode, v.modifierGpCodes, s.gpCodes, i, v.slotCount,
+                                              s.gatingGpCodes);
         }
 
         StoreHudView(v);

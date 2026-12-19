@@ -9,6 +9,7 @@
 
 #include "PCH.h"
 #include "Shared/ConfigPath.h"
+#include "Shared/InputConstants.h"
 
 using namespace std::string_literals;
 
@@ -100,6 +101,54 @@ namespace {
                            IntegratedMagic::SpellLevelName(static_cast<IntegratedMagic::SpellLevel>(level)));
     }
 
+    // Modifier keys (spec 022, contracts/config-files.md §1). `prefix` is "Keyboard" or "Gamepad".
+    std::string _modKey(const char* prefix, std::size_t n, const char* suffix) {
+        return std::format("{}Modifier{}{}", prefix, n + 1, suffix);
+    }
+
+    // Reads the four modifiers of one device. Returns false when none of its KeyboardModifierN / GamepadModifierN keys
+    // exists, so the caller can migrate the old position key.
+    bool _loadModifiers(CSimpleIniA const& ini, bool isKb,
+                        std::array<IntegratedMagic::Config::ModifierBinding, IntegratedMagic::Config::kMaxModifiers>& out) {
+        const char* prefix = isKb ? "Keyboard" : "Gamepad";
+        const int maxCode = isKb ? kMaxCode - 1 : 15;
+        bool anyKey = false;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            const auto codeKey = _modKey(prefix, i, "");
+            if (ini.GetValue("Modifier", codeKey.c_str(), nullptr)) anyKey = true;
+
+            auto& m = out[i];
+            m.code = _getInt(ini, "Modifier", codeKey.c_str(), -1);
+            m.rangeStart = _getInt(ini, "Modifier", _modKey(prefix, i, "Start").c_str(), -1);
+            m.rangeEnd = _getInt(ini, "Modifier", _modKey(prefix, i, "End").c_str(), -1);
+
+            if (m.code < 0 || m.code > maxCode) m.code = -1;
+            if (m.rangeStart < 0) {
+                m.rangeStart = -1;
+                m.rangeEnd = -1;
+            } else if (m.rangeStart > m.rangeEnd ||
+                       m.rangeStart >= static_cast<int>(IntegratedMagic::Config::kMaxSlots)) {
+                spdlog::warn("[Input] Modifier {}{}: invalid range {}-{} -> whole HUD", isKb ? "kb" : "gp", i + 1,
+                             m.rangeStart, m.rangeEnd);
+                m.rangeStart = -1;
+                m.rangeEnd = -1;
+            }
+            if (m.code < 0) m = {};
+        }
+        return anyKey;
+    }
+
+    void _saveModifiers(CSimpleIniA& ini, bool isKb,
+                        const std::array<IntegratedMagic::Config::ModifierBinding, IntegratedMagic::Config::kMaxModifiers>& in) {
+        const char* prefix = isKb ? "Keyboard" : "Gamepad";
+        for (std::size_t i = 0; i < in.size(); ++i) {
+            const auto& m = in[i];
+            ini.SetLongValue("Modifier", _modKey(prefix, i, "").c_str(), m.code);
+            ini.SetLongValue("Modifier", _modKey(prefix, i, "Start").c_str(), m.rangeStart);
+            ini.SetLongValue("Modifier", _modKey(prefix, i, "End").c_str(), m.rangeEnd);
+        }
+    }
+
     using FieldPtr = std::atomic<int> IntegratedMagic::InputConfig::*;
     constexpr FieldPtr GetInputField(int pos, bool isKb) noexcept {
         if (isKb) {
@@ -152,6 +201,17 @@ void IntegratedMagic::MagicConfig::Load() {
     }
     hudVisibilityFlags = flags;
 
+    {
+        const char* rawLang = ini.GetValue("General", "Language", nullptr);
+        std::string lang = rawLang ? rawLang : "";
+        constexpr std::string_view kSpace = " \t\r\n";
+        const auto b = lang.find_first_not_of(kSpace);
+        lang = (b == std::string::npos) ? std::string{} : lang.substr(b, lang.find_last_not_of(kSpace) - b + 1);
+        std::ranges::transform(lang, lang.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        languageSaved = !lang.empty();
+        language = lang.empty() ? std::string{"en"} : lang;
+    }
+
     const auto n = SlotCount();
     for (std::uint32_t i = 0; i < n; ++i) {
         const auto sec = std::format("Magic{}", i + 1);
@@ -166,21 +226,23 @@ void IntegratedMagic::MagicConfig::Load() {
     skipChannelingPatch = _getBool(ini, "Patches", "SkipChannelingPatch", false);
     spellCooldownsPatch = _getBool(ini, "Patches", "SpellCooldownsPatch", false);
     separateShoutCooldownsPatch = _getBool(ini, "Patches", "SeparateShoutCooldownsPatch", false);
+    requireWeaponDrawnPatch = _getBool(ini, "Patches", "RequireWeaponDrawnPatch", false);
 
-    modifierKeyboardPosition = std::clamp(_getInt(ini, "Modifier", "KeyboardPosition", 0), 0, 3);
-    modifierGamepadPosition = std::clamp(_getInt(ini, "Modifier", "GamepadPosition", 0), 0, 3);
-
-    using FieldPtr = std::atomic<int> InputConfig::*;
-    auto propagate = [&](int pos, bool isKb) {
-        if (pos <= 0) return;
-
-        const FieldPtr field = GetInputField(pos, isKb);
-        const int canonical = (slotInput[0].*field).load(std::memory_order_relaxed);
-
-        for (std::uint32_t i = 1; i < n; ++i) (slotInput[i].*field).store(canonical, std::memory_order_relaxed);
+    // Modifiers (spec 022, research R4). The new keys win; without them, the old position key of 1.7.2 and earlier
+    // becomes one whole-HUD modifier with slot 1's key at that position, so an existing setup behaves the same. Save
+    // deletes the old keys, so this runs once. Slot combos saved by older versions still hold that key in every slot;
+    // the hotkey cache counts it only as the modifier (contracts/input-gating.md §1).
+    const auto migrate = [&](bool isKb, auto& mods) {
+        const int pos = _getInt(ini, "Modifier", isKb ? "KeyboardPosition" : "GamepadPosition", 0);
+        if (pos < 1 || pos > 3) return;
+        const int code = (slotInput[0].*GetInputField(pos, isKb)).load(std::memory_order_relaxed);
+        if (code < 0) return;
+        mods = {};
+        mods[0] = {code, -1, -1};
+        spdlog::info("[Input] Modifier migrated: {} position={} -> code={} whole HUD", isKb ? "kb" : "gp", pos, code);
     };
-    propagate(modifierKeyboardPosition, true);
-    propagate(modifierGamepadPosition, false);
+    if (!_loadModifiers(ini, true, modifierKeyboard)) migrate(true, modifierKeyboard);
+    if (!_loadModifiers(ini, false, modifierGamepad)) migrate(false, modifierGamepad);
 
     constexpr const char* sec = "SpellTypeDefaults";
     for (const auto& e : kSpellTypeEntries) {
@@ -210,6 +272,7 @@ void IntegratedMagic::MagicConfig::Save() const {
     for (const auto& e : kHudFlagEntries) {
         ini.SetBoolValue("General", e.key, HudFlagSet(e.flag));
     }
+    ini.SetValue("General", "Language", language.c_str());
 
     for (std::uint32_t i = 0; i < n; ++i) {
         const auto sec = std::format("Magic{}", i + 1);
@@ -224,9 +287,12 @@ void IntegratedMagic::MagicConfig::Save() const {
     ini.SetBoolValue("Patches", "SkipChannelingPatch", skipChannelingPatch);
     ini.SetBoolValue("Patches", "SpellCooldownsPatch", spellCooldownsPatch);
     ini.SetBoolValue("Patches", "SeparateShoutCooldownsPatch", separateShoutCooldownsPatch);
+    ini.SetBoolValue("Patches", "RequireWeaponDrawnPatch", requireWeaponDrawnPatch);
 
-    ini.SetLongValue("Modifier", "KeyboardPosition", modifierKeyboardPosition);
-    ini.SetLongValue("Modifier", "GamepadPosition", modifierGamepadPosition);
+    _saveModifiers(ini, true, modifierKeyboard);
+    _saveModifiers(ini, false, modifierGamepad);
+    ini.Delete("Modifier", "KeyboardPosition");
+    ini.Delete("Modifier", "GamepadPosition");
 
     constexpr const char* sec = "SpellTypeDefaults";
     for (const auto& e : kSpellTypeEntries) {
@@ -242,6 +308,17 @@ void IntegratedMagic::MagicConfig::Save() const {
         }
     }
 
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    ini.SaveFile(path.string().c_str());
+}
+
+void IntegratedMagic::MagicConfig::SaveLanguage() const {
+    CSimpleIniA ini;
+    ini.SetUnicode();
+    const auto path = IniPath();
+    ini.LoadFile(path.string().c_str());
+    ini.SetValue("General", "Language", language.c_str());
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     ini.SaveFile(path.string().c_str());
