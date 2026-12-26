@@ -3299,38 +3299,36 @@ void __stdcall IntegratedMagic::MENU::DrawSettings() {
     bool pageFontPushed = false;
     {
         const auto* lang = IntegratedMagic::Strings::Active();
+        const auto samples = lang ? IntegratedMagic::Strings::ActiveSampleGlyphs() : std::span<const char32_t>{};
+        const auto lacksGlyphs = [&](ImGuiMCP::ImFont* font) {
+            return std::ranges::any_of(samples, [&](char32_t c) {
+                return !font || c > 0xFFFF ||
+                       !ImGuiMCP::ImFontManger::FindGlyphNoFallback(font, static_cast<ImGuiMCP::ImWchar>(c));
+            });
+        };
+        auto* const menuFont = ImGuiMCP::GetFont();
+        bool missing = lacksGlyphs(menuFont);
         [[maybe_unused]] std::string pushedAs;
-        // A font the framework does not have costs two warnings in its log per call, so a refused font is tried again
-        // only after a language switch or a change of the framework's own font.
+
+        // Pushed only when the menu's own font cannot draw the language, so an accepted push always changes the current
+        // font, and that change is the test (the context's FontStack read through the header did not show it in game).
+        // A refused font costs a warning in the framework's log per call: it is tried again only after a language
+        // switch or a change of the menu's font.
         static std::uint32_t refusedVersion = 0;
         static const ImGuiMCP::ImFont* refusedOn = nullptr;
-        const auto* menuFont = ImGuiMCP::GetFont();
         const auto version = IntegratedMagic::Strings::Version();
         const bool refused = refusedOn && refusedOn == menuFont && refusedVersion == version;
-        if (lang && !lang->font.empty() && !refused) {
-            auto* ctx = ImGuiMCP::GetCurrentContext();
-            const int before = ctx ? ctx->FontStack.Size : 0;
-            SKSEMenuFramework::PushFont(lang->font);
-            pushedAs = lang->font;
-            if (ctx && ctx->FontStack.Size == before) {
-                const auto stem = std::filesystem::path(lang->font).stem().string();
-                SKSEMenuFramework::PushFont(stem);
-                pushedAs = stem;
+        if (lang && !lang->font.empty() && menuFont && (missing || samples.empty()) && !refused) {
+            for (const auto& name : {lang->font, std::filesystem::path(lang->font).stem().string()}) {
+                SKSEMenuFramework::PushFont(name);
+                if (ImGuiMCP::GetFont() == menuFont) continue;
+                pageFontPushed = true;
+                pushedAs = name;
+                break;
             }
-            pageFontPushed = ctx && ctx->FontStack.Size > before;
             refusedOn = pageFontPushed ? nullptr : menuFont;
             refusedVersion = version;
-        }
-        bool missing = false;
-        if (lang) {
-            ImGuiMCP::ImFont* font = ImGuiMCP::GetFont();
-            for (const char32_t c : IntegratedMagic::Strings::ActiveSampleGlyphs()) {
-                if (!font || c > 0xFFFF ||
-                    !ImGuiMCP::ImFontManger::FindGlyphNoFallback(font, static_cast<ImGuiMCP::ImWchar>(c))) {
-                    missing = true;
-                    break;
-                }
-            }
+            if (pageFontPushed) missing = lacksGlyphs(ImGuiMCP::GetFont());
         }
         g_pageGlyphsMissing = missing;
 #ifdef MAGIC_DEBUG_LOGGING

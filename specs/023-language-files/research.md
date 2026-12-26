@@ -14,6 +14,10 @@
   showed "?" (`glyphs=missing`): the framework had only the game's font (`DFMing-B5`, Traditional). So the page needs the
   file in `Data/SKSE/Plugins/Fonts/`, where the HUD finds it too. A refused `PushFont` logs two warnings per call in the
   framework's log, so it is not repeated every frame.
+- **In-game result (2026-12-26)**: with the file back in `Data/SKSE/Plugins/Fonts/`, the framework logged no refusal and
+  the first page frame had `glyphs=ok`, yet `pushed=0`: `PushFont` takes the font by name, and `FontStack.Size`, read
+  through the header's `ImGuiContext`, does not show it. So the 2026-12-19 reading above ("took neither") was wrong, and
+  each such push was left without a pop. The test is now `GetFont()` before and after the push.
 - It exports `PushFont(const char* name)` (wrapper `SKSEMenuFramework::PushFont(std::string)`) to push one of *its*
   fonts by name, plus the raw `ImGuiMCP::PushFont(ImFont*)` / `PopFont()`.
 - Glyph ranges are global framework settings (`[Fonts] EnableChinese`, `EnableJapanese`, ... in

@@ -30,9 +30,10 @@ spec 011 `atlas built` line.
 At the start of `DrawSettings`, with a language `font`:
 
 ```text
-const int before = FontStack.Size
-PushFont(<font file name>); if FontStack.Size == before: PushFont(<font stem>)
-const bool pushed = FontStack.Size > before
+const menuFont = GetFont()
+if menuFont has every sample glyph: push nothing
+PushFont(<font file name>); if GetFont() == menuFont: PushFont(<font stem>)
+const bool pushed = GetFont() != menuFont
 ... draw the page ...
 if (pushed) PopFont()
 ```
