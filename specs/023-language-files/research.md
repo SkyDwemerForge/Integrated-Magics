@@ -10,6 +10,10 @@
   `Fonts##Selector`, `Font '{}' is not loaded for the selected size.`) and from the game's SWF fonts.
 - **In-game result (2026-12-19)**: with `NotoSansSC-Regular.ttf` in that folder, `PushFont` took neither the file name
   nor the stem (`[UI] page font ... pushed=0`). The page shows Chinese once `EnableChinese = true` (`glyphs=ok`).
+- **In-game result (2026-12-25)**: with `EnableChinese = true` but the font moved to the mod's own fonts folder, the page
+  showed "?" (`glyphs=missing`): the framework had only the game's font (`DFMing-B5`, Traditional). So the page needs the
+  file in `Data/SKSE/Plugins/Fonts/`, where the HUD finds it too. A refused `PushFont` logs two warnings per call in the
+  framework's log, so it is not repeated every frame.
 - It exports `PushFont(const char* name)` (wrapper `SKSEMenuFramework::PushFont(std::string)`) to push one of *its*
   fonts by name, plus the raw `ImGuiMCP::PushFont(ImFont*)` / `PopFont()`.
 - Glyph ranges are global framework settings (`[Fonts] EnableChinese`, `EnableJapanese`, ... in

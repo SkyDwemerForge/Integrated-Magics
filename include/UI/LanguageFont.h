@@ -14,6 +14,10 @@ namespace FontLoader {
     // and does no file I/O. The next RebuildIfNeeded swaps the font in.
     void SetLanguageFont(std::string_view fontFile, std::string_view glyphText, bool async);
 
+    // Adds the characters of one spell, power or shout name to the HUD font's glyphs (kDataLoaded, before
+    // SetLanguageFont). The names are in the game's language, whatever the mod's language is.
+    void AddNameGlyphs(std::string_view name);
+
     // A FontFile read finished (TextureManager::PumpIconUploads). A result for a path no longer wanted is dropped.
     void OnFontBytes(const std::string& path, std::vector<std::uint8_t> bytes, bool ok);
 

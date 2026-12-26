@@ -7,6 +7,7 @@
 
 #include "Adapters/Outbound/EquipSlots.h"
 #include "Shared/Hand.h"
+#include "Shared/InventoryUtil.h"
 
 namespace IntegratedMagic::MagicAction {
     namespace {
@@ -163,6 +164,15 @@ namespace IntegratedMagic::MagicAction {
                         (hand == Hand::Left) ? "Left" : "Right", cur->GetFormID());
 
         ClearHandSpell(player, cur, hand);
+    }
+
+    void UnequipTwoHanded(RE::PlayerCharacter* player, RE::TESObjectWEAP* weapon, bool skipAnim) {
+        auto* mgr = RE::ActorEquipManager::GetSingleton();
+        if (!player || !weapon || !mgr) return;
+        if (skipAnim) SetSkipEquipVars(player, true);
+        MAGIC_DEBUG_LOG("[Action] UnequipTwoHanded: weapon={:#010x} '{}'", weapon->GetFormID(), weapon->GetName());
+        auto* extra = GetWornExtraForHand(player->GetEquippedEntryData(false), false);
+        mgr->UnequipObject(player, weapon, extra, 1, nullptr, true, false, false, false, nullptr);
     }
 
     void EquipShoutInVoice(RE::PlayerCharacter* player, RE::TESForm* shoutOrPower) {

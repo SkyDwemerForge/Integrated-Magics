@@ -8,7 +8,7 @@ Edition\SKSE\IntegratedMagic.log`. Formats: [contracts/language-file.md](contrac
 
 - The mod tree with `SKSE/Plugins/IntegratedMagics/resources/languages/` holding `en.json`, `pt.json`, `zh.json`, and
   **no** `SKSE/Plugins/IntegratedMagic_Strings.txt` (remove the spec 022 test mod "IM - Chinese" if it exists).
-- `NotoSansSC-Regular.ttf` (Google Fonts, OFL) in `SKSE/Plugins/IntegratedMagics/resources/fonts/`.
+- `NotoSansSC-Regular.ttf` (Google Fonts, OFL) in `SKSE/Plugins/Fonts/` (read by the framework and by the HUD).
 - `SKSEMenuFramework.ini` `[Fonts] EnableChinese = false` to start.
 - Offline checks before the game:
   - `python tools/strings_to_language_json.py --check SKSE/Plugins/IntegratedMagics/resources/languages/en.json SKSE/Plugins/IntegratedMagics/resources/languages/pt.json` → exit 0 (SC-006).

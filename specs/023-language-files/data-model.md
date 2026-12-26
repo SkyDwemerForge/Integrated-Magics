@@ -50,7 +50,7 @@ Load: trimmed, lower-cased; empty → `en`. Save: `Save()` writes it with the ot
 | State | Meaning |
 | --- | --- |
 | `g_fontData` | the bytes of the font in use: the language's font, else `[Font] Path`, else the bundled one |
-| `g_glyphRanges` (`ImVector<ImWchar>`) | built from default + language `glyphText` + `[Font] Range*` options; lives as long as the atlas |
+| `g_glyphRanges` (`ImVector<ImWchar>`) | built from default + language `glyphText` + the characters of the game's spell, power and shout names (`AddNameGlyphs`, `kDataLoaded`) + `[Font] Range*` options; lives as long as the atlas |
 | `g_baseFontData` | the `[Font] Path` (or bundled) bytes read at init, kept to switch back without a read |
 | `g_wantedFontPath` | the font file the active language wants; a worker result for another path is dropped |
 | `g_pendingFontData` + `g_languageFontPending` | bytes delivered by `OnFontBytes` (or read at `kDataLoaded`), swapped in by the next `RebuildIfNeeded`, no settle time |

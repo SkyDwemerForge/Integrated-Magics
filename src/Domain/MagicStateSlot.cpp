@@ -217,6 +217,93 @@ namespace IntegratedMagic {
         return true;
     }
 
+    // `handRight` / `handLeft`: the spells in the hands before the equip, from the snapshot (a sheathed caster has none),
+    // or read once the hands settled after a two-handed weapon.
+    SlotEquipPlan MagicState::PlanSlotEquip(bool handsDown, bool freshSession, RE::MagicItem* handRight,
+                                            RE::MagicItem* handLeft) {
+        using enum Hand;
+        auto* rightSpell = _session.modeSpellRight;
+        auto* leftSpell = _session.modeSpellLeft;
+        const bool hasRight = rightSpell != nullptr;
+        const bool hasLeft = leftSpell != nullptr;
+
+        SlotEquipPlan plan{};
+        plan.needsSkipEquipVars = handsDown;
+        plan.skipAnim = Config::MagicConfigAdapter::Get().SkipEquipAnimation();
+
+        // Spec 019: with the hands down, a left-hand spell fires off the aim when the game plays the magic draw (two
+        // magic hands): with the instant-equip variable it skips the arm raise, and the left spell fires from the idle
+        // arm. The weapon draw the game plays for an empty right hand aims. So when the slot casts with the left hand:
+        // - the right hand's spell is cleared first (restored with the rest after the slot ends). It comes from the
+        //   snapshot: a sheathed caster has none;
+        // - a two-spell slot equips only its left spell, raises the hands after that equip, and defers its right
+        //   spell until the hands are drawn (PumpAutomatic), then both hands are pressed together.
+        // A right-hand-only slot raises the hands itself; a left-only slot leaves the draw to the game (#71, so a right
+        // weapon is not drawn).
+        // With the hands already drawn, a spell right hand and no spell in the left hand, a skip-anim equip of the
+        // left spell replays the magic draw, which skips the left arm raise the same way. In a new session only (an
+        // overwrite holds the previous slot's spells):
+        // - a left-only slot gets the same remedy: the right spell is cleared, and the replayed draw is the weapon draw;
+        // - a two-spell slot cannot: equipping its right spell replays the instant magic draw again, which drops the
+        //   left arm (research R8). It equips both spells with the full equip animation, which raises both arms.
+        const bool drawnLeftCast = freshSession && !_session.wasHandsDown && plan.skipAnim && hasLeft &&
+                                   handRight != nullptr && handLeft == nullptr;
+        const bool drawnSwap = drawnLeftCast && !hasRight;
+        if (drawnLeftCast && hasRight) {
+            plan.skipAnim = false;
+            plan.fullEquipAnim = true;
+        }
+        const bool swap = plan.needsSkipEquipVars || drawnSwap;
+        const bool deferRight = swap && hasLeft && hasRight;
+        plan.raiseHands = plan.needsSkipEquipVars && hasRight && !deferRight;
+        plan.raiseHandsAfterEquip = plan.needsSkipEquipVars && deferRight;
+        if (swap && hasLeft && handRight) {
+            plan.clearRightSpell = handRight->As<RE::SpellItem>();
+        }
+#ifdef MAGIC_DEBUG_LOGGING
+        if (drawnLeftCast) {
+            MAGIC_DEBUG_LOG("[State] OnSlotPressed: drawn activation clearRight={:#010x} ({})",
+                            plan.clearRightSpell ? plan.clearRightSpell->GetFormID() : 0u,
+                            plan.fullEquipAnim ? "two spells, full equip animation" : "left-only, right spell cleared");
+        }
+        if (plan.needsSkipEquipVars) {
+            const char* reason = deferRight                                     ? "two spells, right deferred"
+                                 : hasRight                                     ? "right spell in slot"
+                                 : plan.clearRightSpell                         ? "left-only, right spell cleared"
+                                 : (_restore.snapshot.rightObj.base != nullptr) ? "left-only, right hand weapon"
+                                                                                : "left-only, right hand empty";
+            MAGIC_DEBUG_LOG(
+                "[State] OnSlotPressed: sheathed activation raiseHands={} raiseAfterEquip={} clearRight={:#010x} ({})",
+                plan.raiseHands ? 1 : 0, plan.raiseHandsAfterEquip ? 1 : 0,
+                plan.clearRightSpell ? plan.clearRightSpell->GetFormID() : 0u, reason);
+        }
+#endif
+
+        if (hasRight) {
+            if (deferRight) {
+                _session.deferredRightSpell = rightSpell;
+                _session.deferredRightWaitSecs = 0.f;
+            } else {
+                plan.spellsToEquip.push_back({rightSpell, Right});
+            }
+        }
+        if (hasLeft) plan.spellsToEquip.push_back({leftSpell, Left});
+
+        // Spec 019: the right spell the controller clears comes back with the restore.
+        if (plan.clearRightSpell) MarkDirty(Right);
+        return plan;
+    }
+
+    void MagicState::StartHandSwapWait(bool reequip) {
+        auto& hs = _session.handSwap;
+        hs.waiting = true;
+        hs.reequip = reequip;
+        hs.waitSecs = 0.f;
+        hs.stableSecs = 0.f;
+        hs.stableFrames = 0;
+        _inSlotSetup = true;
+    }
+
     SlotPressAction MagicState::OnSlotPressed(int slot) {
         MAGIC_DEBUG_LOG("[State] OnSlotPressed: slot={} active={} activeSlot={} modeShoutID={:#010x}", slot,
                         _session.active, _session.activeSlot, _shout.modeShoutID);
@@ -303,7 +390,6 @@ namespace IntegratedMagic {
 
             SlotEntry e{};
             if (!PrepareSlotEntry(slot, e)) return action;
-            action.needsSkipEquipVars = e.needsSkipEquipVars;
 
             // The game's single timer: only while separate shout cooldowns are not effective (spec 013, research R5).
             if (!Config::MagicConfigAdapter::Get().ShoutCooldownsActive() &&
@@ -382,6 +468,9 @@ namespace IntegratedMagic {
         // Spec 018 (FR-004, FR-005): before the affordability check, which ends an active session.
         if (RefuseUnownedSlot(slot)) return action;
 
+        // A slot replaced while its hands were settling leaves them unsettled.
+        const bool handsUnsettled = _session.active && _session.handSwap.waiting;
+        const bool handsStillDown = handsUnsettled && _session.handSwap.sheathed;
         if (_session.active && slot != _session.activeSlot) {
             if (!CanOverwriteNow()) return action;
 
@@ -400,57 +489,6 @@ namespace IntegratedMagic {
         const bool freshSession = !_session.active;
         SlotEntry e{};
         if (!PrepareSlotEntry(slot, e)) return action;
-        action.needsSkipEquipVars = e.needsSkipEquipVars;
-        action.skipAnim = IntegratedMagic::Config::MagicConfigAdapter::Get().SkipEquipAnimation();
-
-        // Spec 019: with the hands down, a left-hand spell fires off the aim when the game plays the magic draw (two
-        // magic hands): with the instant-equip variable it skips the arm raise, and the left spell fires from the idle
-        // arm. The weapon draw the game plays for an empty right hand aims. So when the slot casts with the left hand:
-        // - the right hand's spell is cleared first (restored with the rest after the slot ends). It comes from the
-        //   snapshot: a sheathed caster has none;
-        // - a two-spell slot equips only its left spell, raises the hands after that equip, and defers its right
-        //   spell until the hands are drawn (PumpAutomatic), then both hands are pressed together.
-        // A right-hand-only slot raises the hands itself; a left-only slot leaves the draw to the game (#71, so a right
-        // weapon is not drawn).
-        // With the hands already drawn, a spell right hand and no spell in the left hand, a skip-anim equip of the
-        // left spell replays the magic draw, which skips the left arm raise the same way. In a new session only (an
-        // overwrite holds the previous slot's spells):
-        // - a left-only slot gets the same remedy: the right spell is cleared, and the replayed draw is the weapon draw;
-        // - a two-spell slot cannot: equipping its right spell replays the instant magic draw again, which drops the
-        //   left arm (research R8). It equips both spells with the full equip animation, which raises both arms.
-        const bool drawnLeftCast = freshSession && !_session.wasHandsDown && action.skipAnim && e.hasLeft &&
-                                   _restore.snapshot.rightSpell != nullptr && _restore.snapshot.leftSpell == nullptr;
-        const bool drawnSwap = drawnLeftCast && !e.hasRight;
-        if (drawnLeftCast && e.hasRight) {
-            action.skipAnim = false;
-            action.fullEquipAnim = true;
-        }
-        const bool swap = action.needsSkipEquipVars || drawnSwap;
-        const bool deferRight = swap && e.hasLeft && e.hasRight;
-        action.raiseHands = action.needsSkipEquipVars && e.hasRight && !deferRight;
-        action.raiseHandsAfterEquip = action.needsSkipEquipVars && deferRight;
-        if (swap && e.hasLeft && _restore.snapshot.rightSpell) {
-            action.clearRightSpell = _restore.snapshot.rightSpell->As<RE::SpellItem>();
-        }
-#ifdef MAGIC_DEBUG_LOGGING
-        if (drawnLeftCast) {
-            MAGIC_DEBUG_LOG("[State] OnSlotPressed: drawn activation clearRight={:#010x} ({})",
-                            action.clearRightSpell ? action.clearRightSpell->GetFormID() : 0u,
-                            action.fullEquipAnim ? "two spells, full equip animation" : "left-only, right spell cleared");
-        }
-        if (action.needsSkipEquipVars) {
-            const char* reason = deferRight                                     ? "two spells, right deferred"
-                                 : e.hasRight                                   ? "right spell in slot"
-                                 : action.clearRightSpell                       ? "left-only, right spell cleared"
-                                 : (_restore.snapshot.rightObj.base != nullptr) ? "left-only, right hand weapon"
-                                                                                : "left-only, right hand empty";
-            MAGIC_DEBUG_LOG(
-                "[State] OnSlotPressed: sheathed activation raiseHands={} raiseAfterEquip={} clearRight={:#010x} ({})",
-                action.raiseHands ? 1 : 0, action.raiseHandsAfterEquip ? 1 : 0,
-                action.clearRightSpell ? action.clearRightSpell->GetFormID() : 0u, reason);
-        }
-#endif
-
         _session.isDualCasting = false;
         _session.pairedHands = false;
         if (e.hasRight && e.hasLeft && e.rightID == e.leftID && e.rightSettings.autoAttack &&
@@ -476,21 +514,8 @@ namespace IntegratedMagic {
             return action;
         }
 
-        if (e.hasRight) {
-            if (deferRight) {
-                _session.deferredRightSpell = e.rightSpell;
-                _session.deferredRightWaitSecs = 0.f;
-            } else {
-                action.spellsToEquip.push_back({e.rightSpell, Right});
-            }
-            MarkDirty(Right);
-        }
-
-        // Spec 019: the right spell the controller clears comes back with the restore.
-        if (action.clearRightSpell) MarkDirty(Right);
-
+        if (e.hasRight) MarkDirty(Right);
         if (e.hasLeft) {
-            action.spellsToEquip.push_back({e.leftSpell, Left});
             MarkDirty(Left);
             if (!e.hasRight && SpellClassify::IsTwoHandedSpell(e.leftSpell)) {
                 MarkDirty(Right);
@@ -504,16 +529,30 @@ namespace IntegratedMagic {
 
         _inSlotSetup = true;
 
+        SetModeSpellsFromHand(Right, e.rightSpell);
+        SetModeSpellsFromHand(Left, e.leftSpell);
+
+        // A two-handed weapon leaves the hands before the spells are equipped (HandSwap).
+        action.removeTwoHanded = GetEquippedTwoHandedWeapon(e.player);
+        if (action.removeTwoHanded || handsUnsettled) {
+            _session.handSwap = {};
+            _session.handSwap.active = true;
+            _session.handSwap.sheathed = e.needsSkipEquipVars || handsStillDown;
+            StartHandSwapWait(false);
+        } else {
+            action.equip = PlanSlotEquip(e.needsSkipEquipVars, freshSession, _restore.snapshot.rightSpell,
+                                         _restore.snapshot.leftSpell);
+        }
+
+        const bool skipAnim = action.equip.skipAnim;
         if (e.hasRight) {
-            SetModeSpellsFromHand(Right, e.rightSpell);
-            EnterHand(Right, e.rightSettings, action.skipAnim);
+            EnterHand(Right, e.rightSettings, skipAnim);
         } else {
             ResetHandMode(Right);
         }
 
         if (e.hasLeft) {
-            SetModeSpellsFromHand(Left, e.leftSpell);
-            EnterHand(Left, e.leftSettings, action.skipAnim);
+            EnterHand(Left, e.leftSettings, skipAnim);
         } else {
             ResetHandMode(Left);
         }

@@ -4,12 +4,14 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "Persistence/AutoSwitchBinding.h"
+#include "Shared/OwedHandGear.h"
 
 namespace IntegratedMagic {
     struct TransparentSaveKeyHash {
@@ -50,6 +52,10 @@ namespace IntegratedMagic {
         void SetAutoSwitch(std::string_view saveKey, std::vector<AutoSwitchBinding> bindings);
         bool TryGetAutoSwitch(std::string_view saveKey, std::vector<AutoSwitchBinding>& out) const;
 
+        // The gear a slot active at the save still owes the hands; nullopt removes it. Erase removes it too.
+        void SetOwedGear(std::string_view saveKey, std::optional<OwedHandGear> gear);
+        [[nodiscard]] std::optional<OwedHandGear> TryGetOwedGear(std::string_view saveKey) const;
+
         static std::string NormalizeKeyCopy(std::string_view key);
         static std::filesystem::path JsonPath();
         static std::string NormalizeKey(std::string key);
@@ -62,5 +68,6 @@ namespace IntegratedMagic {
         std::unordered_map<std::string, SaveSpellSlots, TransparentSaveKeyHash, std::equal_to<>> _bySave;
         std::unordered_map<std::string, std::vector<AutoSwitchBinding>, TransparentSaveKeyHash, std::equal_to<>>
             _autoSwitchBySave;
+        std::unordered_map<std::string, OwedHandGear, TransparentSaveKeyHash, std::equal_to<>> _owedGearBySave;
     };
 }

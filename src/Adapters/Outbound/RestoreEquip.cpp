@@ -59,7 +59,7 @@ namespace IntegratedMagic::Outbound {
                                   std::vector<ExtraEquippedItem>& items) {
         if (!actor || !mgr) return;
         for (auto const& it : items) {
-            if (!it.base) continue;
+            if (!it.base || !IsOwned(idx, it.base)) continue;
             if (IsWornNow(idx, it.base)) continue;
             if (IsEquippedInHands(actor, it.base)) continue;
             if (it.base->GetFormType() == RE::FormType::Weapon) continue;

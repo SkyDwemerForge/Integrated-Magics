@@ -95,6 +95,15 @@ namespace Application {
         if (m_prevBlocked && !blocked) {
             Input::detail::ClearLikelyStuckKeysAfterMenuClose(m_keys, m_slots, m_exclusive, m_hotkeys, m_replay,
                                                               m_retained, m_deferred);
+            // A slot can stay active through a menu (a summoned bound weapon). Its hotkey counts as held again, so a
+            // release the menu swallowed gives its edge now (Hold ends) and a key still held gives no new press.
+            if (spellSystemActive && activeSlot >= 0 && activeSlot < m_slots.ActiveSlots()) {
+                m_slots.slotDown[static_cast<std::size_t>(activeSlot)].store(true, std::memory_order_relaxed);
+                MAGIC_DEBUG_LOG("[Input] Menu closed with slot={} active: hotkey {}", activeSlot,
+                                Input::detail::SlotComboDown(activeSlot, m_hotkeys, m_keys, m_slots)
+                                    ? "still held"
+                                    : "released -> release edge");
+            }
             // The gate does not see events while menus block input (spec 005, R4).
             m_handButtons.ResetHands();
             m_handButtons.cancelRequested = false;

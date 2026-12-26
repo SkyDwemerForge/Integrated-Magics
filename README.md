@@ -96,10 +96,10 @@ text needs.
 - **Add a language**: copy `en.json`, set `"language"` (and `"font"` if needed), translate the values. The folder's
   `README.md` has the rules; `python tools/strings_to_language_json.py --check en.json <yours>.json` checks a
   translation.
-- **Chinese**: put `NotoSansSC-Regular.ttf` (Google Fonts, SIL Open Font License) in
-  `Data/SKSE/Plugins/IntegratedMagics/resources/fonts/`, next to the HUD font. The HUD keeps FuturaStd-Book for Latin
-  text and takes only the Chinese characters from Noto. For the settings page, also turn on the Chinese glyph language in SKSE Menu Framework's settings. The Icons tab search accepts
-  pinyin initials.
+- **Chinese**: put `NotoSansSC-Regular.ttf` (Google Fonts, SIL Open Font License) in `Data/SKSE/Plugins/Fonts/`, where
+  both the HUD and SKSE Menu Framework find it, and turn on the Chinese glyph language in SKSE Menu Framework's
+  settings. Without the font there, the settings page shows "?" for many characters. The HUD keeps FuturaStd-Book for
+  Latin text and takes only the Chinese characters from Noto. The Icons tab search accepts pinyin initials.
 - **Old strings file**: `IntegratedMagic_Strings.txt` is no longer read. Convert one with
   `python tools/strings_to_language_json.py <in.txt> <out.json> --name "<language name>"`.
 

@@ -40,15 +40,15 @@ if (pushed) PopFont()
 - No `return` between the push and the pop (spec 006 pair rule).
 - Only the mod's page: the pop runs before `DrawSettings` returns.
 - A language with no `font` pushes nothing.
+- A refused font is tried again only after a language switch or a change of the framework's current font.
 
 **Glyph notice** (General tab, under the language option): for the current font (pushed or not), if any of the active
 language's `sampleGlyphs` has no glyph (`ImFont_FindGlyphNoFallback` returns null), show in built-in English:
 
-> The settings menu font has no characters for this language. Turn on its glyph language in SKSE Menu Framework >
-> Settings (for example "Chinese").
+> The settings menu font lacks characters of this language. Put `<font>` in Data/SKSE/Plugins/Fonts/ and turn on its
+> glyph language in SKSE Menu Framework > Settings (for example "Chinese"), then restart the game.
 
-(Amended 2026-12-19: the "put `<font>` in Data/SKSE/Plugins/Fonts/" part was dropped, the framework never pushed a
-folder font by name; see research R1.) The text is never taken from the language file.
+(Amended 2026-12-25: the font folder is named again, the page needs the file there; see research R1.) The text is never taken from the language file.
 
 **Log** (debug, on change only): `[UI] page font '<font>': pushed=<0|1> as '<name>' glyphs=<ok|missing>`.
 

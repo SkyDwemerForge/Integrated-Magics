@@ -10,6 +10,7 @@
 #include "Application/SpellSystemController.h"
 #include "Config/ConfigAdapter.h"
 #include "Config/StyleConfig.h"
+#include "Domain/State.h"
 #include "Hooks.h"
 #include "PCH.h"
 #include "Persistence/CurrentSave.h"
@@ -38,6 +39,18 @@ namespace {
     // Both would swap the same timer, so the patch stands aside when one is loaded.
     // TODO(spec 013 R8): add the TISC and Individual Shout Cooldown Remake DLL names (task T002).
     constexpr std::array<const wchar_t*, 1> kShoutCooldownModDlls{L"IndividualizedShoutCooldowns.dll"};
+
+    // The HUD writes spell, power and shout names in the game's language: their characters go into the HUD font.
+    void AddSpellNameGlyphs() {
+        auto* data = RE::TESDataHandler::GetSingleton();
+        if (!data) return;
+        const auto add = [](const auto& forms) {
+            for (const auto* form : forms)
+                if (const char* name = form ? form->GetName() : nullptr; name && *name) FontLoader::AddNameGlyphs(name);
+        };
+        add(data->GetFormArray<RE::SpellItem>());
+        add(data->GetFormArray<RE::TESShout>());
+    }
 
     void DetectShoutCooldownConflict() {
         for (const wchar_t* dll : kShoutCooldownModDlls) {
@@ -135,6 +148,7 @@ namespace {
                     const auto& cfg = IntegratedMagic::GetMagicConfig();
                     IntegratedMagic::Strings::LoadLanguages(cfg.languageSaved ? cfg.language : std::string{});
                     // The language's font for the HUD, read now (a load event); the atlas swaps it in.
+                    AddSpellNameGlyphs();
                     const auto* lang = IntegratedMagic::Strings::Active();
                     FontLoader::SetLanguageFont(lang ? lang->font : std::string{},
                                                 IntegratedMagic::Strings::ActiveGlyphText(), false);
@@ -203,6 +217,10 @@ namespace {
                     IntegratedMagic::SaveSpellDB::Get().TryGetAutoSwitch(g_currentEssPath, bindings);
                     MAGIC_DEBUG_LOG("[SaveLoad] preset auto-switch settings: {}", bindings.size());
                     IntegratedMagic::PresetDB::Get().SetSaveAutoSwitch(std::move(bindings));
+
+                    // A save made while a slot was active holds the slot's gear: the player's own goes back.
+                    Application::SpellSystemController::Get().QueueGearAfterLoad(
+                        IntegratedMagic::SaveSpellDB::Get().TryGetOwedGear(g_currentEssPath));
                 }
 
                 else {
@@ -232,6 +250,12 @@ namespace {
                     IntegratedMagic::SaveSpellDB::Get().Upsert(key, slots);
                     IntegratedMagic::SaveSpellDB::Get().SetAutoSwitch(
                         key, IntegratedMagic::PresetDB::Get().SaveAutoSwitch());
+                    const auto owed = IntegratedMagic::MagicState::Get().GearOwed();
+                    if (owed) {
+                        MAGIC_DEBUG_LOG("[SaveLoad] saved with a slot active: gear owed R={}:{:#010x} L={}:{:#010x}",
+                                        owed->right, owed->rightID, owed->left, owed->leftID);
+                    }
+                    IntegratedMagic::SaveSpellDB::Get().SetOwedGear(key, owed);
                     IntegratedMagic::SaveSpellDB::Get().SaveToDisk();
                 }
                 break;
@@ -252,6 +276,8 @@ namespace {
                 break;
             }
             case SKSE::MessagingInterface::kNewGame: {
+                Application::SpellSystemController::Get().DropSession();
+                Application::SpellSystemController::Get().QueueGearAfterLoad(std::nullopt);
                 Application::SpellSystemController::Get().ClearSpellCooldowns("new game");
                 Application::SpellSystemController::Get().ClearShoutCooldowns(Application::ShoutSyncReason::NewGame);
                 // Spec 020 (research R6): no queued attack press of the previous game reaches the new one.

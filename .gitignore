@@ -28,3 +28,8 @@ obj/
 # Python bytecode
 __pycache__/
 *.pyc
+
+
+specs/*
+.claude/skills/speckit-*
+.specify/*

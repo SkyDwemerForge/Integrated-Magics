@@ -5,6 +5,8 @@
 namespace IntegratedMagic::MagicAction {
     void EquipSpellInHand(RE::PlayerCharacter* player, RE::SpellItem* spell, Hand hand, bool skipAnim);
     void ClearHandSpell(RE::PlayerCharacter* player, Hand hand);
+    // Takes a two-handed weapon out of the hands before a slot's spells are equipped.
+    void UnequipTwoHanded(RE::PlayerCharacter* player, RE::TESObjectWEAP* weapon, bool skipAnim);
     void ClearHandSpell(RE::PlayerCharacter* player, RE::SpellItem* spell, Hand hand);
     void EquipShoutInVoice(RE::PlayerCharacter* player, RE::TESForm* shoutOrPower);
     void ClearVoiceShout(RE::PlayerCharacter* player);

@@ -78,6 +78,13 @@ namespace FontLoader {
         std::string g_announceFile;
         std::string g_announcePath;
 
+        // The characters of the game's spell, power and shout names (AddNameGlyphs): the HUD draws them in the game's
+        // language, so the mod's own text does not cover them. Function-local: nothing is allocated at DLL load.
+        ImFontGlyphRangesBuilder& NameGlyphs() {
+            static ImFontGlyphRangesBuilder builder;
+            return builder;
+        }
+
         std::filesystem::path PathFromUtf8(std::string_view s) {
             return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
         }
@@ -151,13 +158,16 @@ namespace FontLoader {
             g_announceFont = true;
         }
 
-        // Default range + the language's characters + the [Font] Range* options that are on, in one range list.
+        // Default range + the language's characters + the game's spell names + the [Font] Range* options that are on, in
+        // one range list.
         void BuildGlyphRanges() {
             const auto& fc = IntegratedMagic::StyleConfig::Get().font;
             g_glyphRanges.clear();
             ImFontGlyphRangesBuilder builder;
             builder.AddRanges(GetGlyphRangesDefault());
             if (!g_glyphText.empty()) builder.AddText(g_glyphText.data(), g_glyphText.data() + g_glyphText.size());
+            const auto& names = NameGlyphs().UsedChars;
+            for (int i = 0; i < names.Size && i < builder.UsedChars.Size; ++i) builder.UsedChars[i] |= names[i];
             const auto add = [&](bool on, const ImWchar* ranges) {
                 if (on) builder.AddRanges(ranges);
             };
@@ -339,6 +349,10 @@ namespace FontLoader {
     }
 
     ImFont* SpellNameFont() { return g_nameFont; }
+
+    void AddNameGlyphs(std::string_view name) {
+        if (!name.empty()) NameGlyphs().AddText(name.data(), name.data() + name.size());
+    }
 
     void SetLanguageFont(std::string_view fontFile, std::string_view glyphText, bool async) {
         g_glyphText.assign(glyphText);
