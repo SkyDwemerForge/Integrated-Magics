@@ -9,7 +9,9 @@
 #include "Domain/State.h"
 #include "PCH.h"
 #include "Shared/Hand.h"
+#include "Shared/HandDiagnostics.h"
 #include "Shared/InventoryUtil.h"
+#include "Shared/SpellClassify.h"
 #include "Shared/SpellCooldownLimits.h"
 #include "Shared/SpellTypeDetector.h"
 
@@ -83,16 +85,21 @@ namespace IntegratedMagic {
         const float add = dt > 0.f ? dt : 0.f;
         PumpResult result;
 
+        // A starting hand without its spell would punch or swing instead of casting.
+        const auto mayAttack = [&](Hand h) {
+            return ModeFor(h).autoCastPhase != AutoCastPhase::StartRequested || HandHoldsSlotSpell(h);
+        };
+
         if (_aa.heldLeft) {
             _aa.secsLeft += add;
-            result.leftAttack = {Left, 1.0f, _aa.secsLeft};
+            if (mayAttack(Left)) result.leftAttack = {Left, 1.0f, _aa.secsLeft};
             static int leftTick = 0;
             if ((++leftTick % 30) == 0)
                 MAGIC_DEBUG_LOG("[FLOW] PumpAutoAttack: continuous press Left heldSecs={:.2f}", _aa.secsLeft);
         }
         if (_aa.heldRight) {
             _aa.secsRight += add;
-            result.rightAttack = {Right, 1.0f, _aa.secsRight};
+            if (mayAttack(Right)) result.rightAttack = {Right, 1.0f, _aa.secsRight};
             static int rightTick = 0;
             if ((++rightTick % 30) == 0)
                 MAGIC_DEBUG_LOG("[FLOW] PumpAutoAttack: continuous press Right heldSecs={:.2f}", _aa.secsRight);
@@ -370,6 +377,13 @@ namespace IntegratedMagic {
                                     HandTag(hand));
                     return result;
                 }
+            }
+            if (!HandHoldsSlotSpell(hand)) {
+                if (_frameFacts.frame == hm.restartReleaseFrame + 1) {
+                    MAGIC_DEBUG_LOG("[FLOW] PumpCastPhase: hand={} retry held back, the slot's spell is not in the hand",
+                                    HandTag(hand));
+                }
+                return result;
             }
             hm.pendingRestartNextFrame = false;
             _aa.Held(hand) = true;
@@ -731,7 +745,8 @@ namespace IntegratedMagic {
 
         const auto isStarting = [&](Hand h) {
             const auto& hm = ModeFor(h);
-            return IsPluginCast(hm) && hm.autoCastPhase == AutoCastPhase::StartRequested && !hm.pendingRestartNextFrame;
+            return !_session.handSwap.waiting && IsPluginCast(hm) && hm.autoCastPhase == AutoCastPhase::StartRequested &&
+                   !hm.pendingRestartNextFrame;
         };
 
         // Dual cast (Constitution IV, G9): a hand is not retried while its partner's start already runs (its action
@@ -907,6 +922,101 @@ namespace IntegratedMagic {
         hm.spellFireFinalizeSecs = 0.f;
     }
 
+    bool MagicState::HandHoldsSlotSpell(Hand hand) const {
+        const auto* spell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+        auto* player = GetPlayer();
+        if (!spell || !player) return true;
+        const auto* held = player->GetEquippedObject(IsLeft(hand));
+        if (held == spell) return !CasterSpellMismatch(GetMagicCaster(player, SourceOf(hand)), spell);
+        if (SpellClassify::IsTwoHandedSpell(spell) && player->GetEquippedObject(!IsLeft(hand)) == spell) return true;
+        return held && held->Is(RE::FormType::Weapon) && SummonsWeapon(spell, held->GetFormID());
+    }
+
+    bool MagicState::IsHandSwapWatched() const {
+        const auto& hs = _session.handSwap;
+        if (!_session.active || !hs.active || hs.waiting) return false;
+        bool starting = false;
+        for (const Hand hand : {Hand::Left, Hand::Right}) {
+            if (!HandIsRelevant(hand)) continue;
+            const auto& hm = ModeFor(hand);
+            if (hm.finished || hm.autoCastPhase > AutoCastPhase::StartRequested) return false;
+            starting = starting || IsPluginCast(hm);
+        }
+        return starting || hs.watchSecs < kHandSwapWatchSecs;
+    }
+
+    void MagicState::PumpHandSwapWait(float dt, PumpAutomaticResult& result) {
+        auto* player = GetPlayer();
+        if (!player) return;
+        auto& hs = _session.handSwap;
+        const float step = dt > 0.f ? dt : 0.f;
+        hs.waitSecs += step;
+
+        const auto idOf = [](const RE::TESForm* form) { return form ? form->GetFormID() : RE::FormID{0}; };
+        const auto left = idOf(player->GetEquippedObject(true));
+        const auto right = idOf(player->GetEquippedObject(false));
+        const bool queued = HasQueuedEquips(player);
+        const bool changed = left != hs.left || right != hs.right || queued != hs.queued;
+        hs.left = left;
+        hs.right = right;
+        hs.queued = queued;
+        if (changed || queued || GetEquippedTwoHandedWeapon(player)) {
+            hs.stableSecs = 0.f;
+            hs.stableFrames = 0;
+        } else {
+            hs.stableSecs += step;
+            ++hs.stableFrames;
+        }
+
+        const bool settled = hs.stableSecs >= kHandSwapStableSecs && hs.stableFrames >= kHandSwapStableFrames;
+        if (!settled && hs.waitSecs < kMaxHandSwapWaitSecs) return;
+
+        MAGIC_DEBUG_LOG("[State] HandSwap: {} after {:.2f}s queued={} reequip={} {}", settled ? "settled" : "timeout",
+                        hs.waitSecs, queued ? 1 : 0, hs.reequip ? 1 : 0, DescribeHandsForLog(player));
+        hs.waiting = false;
+        hs.watchSecs = 0.f;
+
+        if (hs.reequip) {
+            SlotEquipPlan plan{};
+            plan.skipAnim = Config::MagicConfigAdapter::Get().SkipEquipAnimation();
+            for (const Hand hand : {Hand::Right, Hand::Left}) {
+                if (HandHoldsSlotSpell(hand)) continue;
+                plan.spellsToEquip.push_back({IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight, hand});
+            }
+            result.equipSlot = std::move(plan);
+            return;
+        }
+
+        // What the game gave back to the hands counts as what they held before the slot (spec 019).
+        const auto spellIn = [&](bool leftHand) -> RE::MagicItem* {
+            auto* form = player->GetEquippedObject(leftHand);
+            return form ? form->As<RE::SpellItem>() : nullptr;
+        };
+        result.equipSlot = PlanSlotEquip(hs.sheathed, true, spellIn(false), spellIn(true));
+    }
+
+    bool MagicState::RepairHandSwap(PumpAutomaticResult& result) {
+        auto& hs = _session.handSwap;
+        MAGIC_DEBUG_LOG("[State] HandSwap: slot spell lost {:.2f}s after the equip, repair {}/{} {}", hs.watchSecs,
+                        hs.repairs + 1, kMaxHandSwapRepairs, DescribeHandsForLog(GetPlayer()));
+        if (hs.repairs >= kMaxHandSwapRepairs) {
+            MAGIC_DEBUG_LOG("[State] HandSwap: repairs used up -> ForceExit");
+            return false;
+        }
+        ++hs.repairs;
+
+        for (const Hand hand : {Hand::Left, Hand::Right}) {
+            ModeFor(hand).pendingRestartNextFrame = false;
+            if (!_aa.Held(hand)) continue;
+            const StopDispatchIntent stop{(_aa.Secs(hand) > 0.f) ? _aa.Secs(hand) : 0.1f};
+            (IsLeft(hand) ? result.stopLeftAttack : result.stopRightAttack) = stop;
+            _aa.Held(hand) = false;
+            _aa.Secs(hand) = 0.f;
+        }
+        StartHandSwapWait(true);
+        return true;
+    }
+
     PumpAutomaticResult MagicState::PumpAutomatic(float dt) {
         PumpAutomaticResult result{};
 
@@ -1053,6 +1163,21 @@ namespace IntegratedMagic {
 
         using enum Hand;
 
+        // A two-handed weapon left the hands: nothing is equipped or pressed until they are settled.
+        if (_session.active && _session.handSwap.waiting) {
+            if (AllRelevantHandsFinished()) {
+                _session.handSwap = {};
+                _inSlotSetup = false;
+            } else if (ShouldForceInterrupt()) {
+                MAGIC_DEBUG_LOG("[State] HandSwap: ShouldForceInterrupt -> ForceExit");
+                mergeForceExit(ForceExit());
+                return result;
+            } else {
+                PumpHandSwapWait(dt, result);
+                return result;
+            }
+        }
+
         // Spec 019: a two-spell slot activated sheathed waits for the left-hand draw before its right spell is equipped
         // and both hands are pressed. No hand is pressed meanwhile, so the cast phases are not pumped. Bounded by
         // kMaxDeferredRightEquipSecs: the spell is then equipped anyway and the retry bound takes over.
@@ -1078,6 +1203,14 @@ namespace IntegratedMagic {
                     MAGIC_DEBUG_LOG("[State] DeferredRight: ShouldForceInterrupt -> ForceExit");
                     mergeForceExit(ForceExit());
                 }
+                return result;
+            }
+        }
+
+        if (IsHandSwapWatched()) {
+            _session.handSwap.watchSecs += dt > 0.f ? dt : 0.f;
+            if (!HandHoldsSlotSpell(Left) || !HandHoldsSlotSpell(Right)) {
+                if (!RepairHandSwap(result)) mergeForceExit(ForceExit());
                 return result;
             }
         }
@@ -1530,6 +1663,17 @@ namespace IntegratedMagic {
             }
         }
         return false;
+    }
+
+    bool MagicState::StaysActiveInMenus() const {
+        if (!IsBoundWeaponHeld() || _session.deferredRightSpell || _session.handSwap.waiting) return false;
+        const auto* player = GetPlayer();
+        for (const Hand hand : {Hand::Left, Hand::Right}) {
+            const auto* spell = IsLeft(hand) ? _session.modeSpellLeft : _session.modeSpellRight;
+            // Once the spell summoned its weapon, the hand holds the weapon instead of the spell.
+            if (spell && IsHandPluginCast(hand) && player->GetEquippedObject(IsLeft(hand)) == spell) return false;
+        }
+        return true;
     }
 
     StateExitResult MagicState::OnBoundWeaponDismissed(RE::FormID weapon) {

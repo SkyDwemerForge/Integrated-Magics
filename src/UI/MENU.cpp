@@ -178,8 +178,8 @@ namespace {
                                    [&](const auto& m) { return m.Used() && m.InRange(slot, n); });
     }
 
-    // The row (0-2) of `code` in the slot a modifier was set on: the slot its range starts at, or the first slot that
-    // holds it for a whole-HUD modifier. -1 when no slot holds it.
+    // The row (0-2) of a modifier in the first slot that holds its key. The slot is searched, not read from the range:
+    // the range can be edited to start elsewhere. -1 when no slot holds it.
     [[nodiscard]] int ModifierHomeRow(IntegratedMagic::MagicConfig& cfg, bool wantKeyboard,
                                       const IntegratedMagic::Config::ModifierBinding& m) {
         const int n = static_cast<int>(cfg.SlotCount());
@@ -189,7 +189,6 @@ namespace {
                 if (fields[static_cast<std::size_t>(r)]->load(std::memory_order_relaxed) == m.code) return r;
             return -1;
         };
-        if (!m.WholeHud()) return (m.rangeStart < n) ? rowIn(m.rangeStart) : -1;
         for (int slot = 0; slot < n; ++slot)
             if (const int r = rowIn(slot); r >= 0) return r;
         return -1;
@@ -243,8 +242,11 @@ namespace {
         return out;
     }
 
-    // A modifier takes precedence: unbinds `code` from every slot but `exceptSlot`.
-    void ClearOtherBindings(IntegratedMagic::MagicConfig& cfg, bool wantKeyboard, int code, int exceptSlot) {
+    // Unbinds `code` from every slot but `exceptSlot` (-1 = every slot). A modifier key is never a normal key too, so
+    // marking one clears the other slots, and clearing one clears them all, wherever it was set (FR-011): its range may
+    // no longer start at that slot.
+    void ClearBindings(IntegratedMagic::MagicConfig& cfg, bool wantKeyboard, int code, int exceptSlot = -1) {
+        if (code < 0) return;
         const int n = static_cast<int>(cfg.SlotCount());
         for (int i = 0; i < n; ++i) {
             if (i == exceptSlot) continue;
@@ -253,28 +255,21 @@ namespace {
         }
     }
 
-    // Clears the binding a modifier was set on (FR-011): the slot its range starts at, or every slot for a whole-HUD
-    // modifier (a migrated one sits in every slot's combo).
-    void ClearBindingOfCodeAtSlot(IntegratedMagic::MagicConfig& cfg, bool wantKeyboard, int code, int slot) {
-        if (code < 0) return;
-        const int n = static_cast<int>(cfg.SlotCount());
-        const int first = (slot >= 0 && slot < n) ? slot : 0;
-        const int last = (slot >= 0 && slot < n) ? slot : n - 1;
-        for (int i = first; i <= last; ++i)
-            for (auto* f : SlotFields(cfg.slotInput[static_cast<std::size_t>(i)], wantKeyboard))
-                if (f->load(std::memory_order_relaxed) == code) f->store(-1, std::memory_order_relaxed);
+    // False when every modifier entry of the device is taken, and then the player is told.
+    [[nodiscard]] bool CheckFreeModifierEntry(const IntegratedMagic::MagicConfig& cfg, bool wantKeyboard) {
+        if (std::ranges::any_of(DeviceModifiers(cfg, wantKeyboard), [](const auto& m) { return !m.Used(); })) return true;
+        ShowConflict(FormatLabel("Conflict_ModifierSlotsFull", "No free modifier entry left (max {}).",
+                                 IntegratedMagic::Config::kMaxModifiers));
+        return false;
     }
 
     // Marks `code` as a modifier over the selected slot (start = end = slot) and opens the range picker to set the
-    // end. Four entries per device at most.
+    // end, and unbinds it from the other slots. With no free entry (four per device) nothing changes.
     void MarkModifierAtSlot(IntegratedMagic::MagicConfig& cfg, bool wantKeyboard, int code, int slot, bool& dirty) {
+        if (!CheckFreeModifierEntry(cfg, wantKeyboard)) return;
         auto& mods = DeviceModifiers(cfg, wantKeyboard);
         const auto it = std::ranges::find_if(mods, [](const auto& m) { return !m.Used(); });
-        if (it == mods.end()) {
-            ShowConflict(FormatLabel("Conflict_ModifierSlotsFull", "No free modifier entry left (max {}).",
-                                     IntegratedMagic::Config::kMaxModifiers));
-            return;
-        }
+        ClearBindings(cfg, wantKeyboard, code, slot);
         *it = {code, slot, slot};
         dirty = true;
         g_rangePicker = {true, wantKeyboard, static_cast<int>(it - mods.begin()), slot};
@@ -413,7 +408,7 @@ namespace {
                     // Unmark: the key stays bound here as a normal key; its ranges go.
                     UnmarkKeyModifier(*cfg, wantKeyboard, curVal);
                     dirty = true;
-                } else if (curVal != -1) {
+                } else if (curVal != -1 && CheckFreeModifierEntry(*cfg, wantKeyboard)) {
                     const std::string others = OtherBindingSlotText(*cfg, wantKeyboard, curVal, g_selectedSlot);
                     if (!others.empty()) {
                         const auto name = IntegratedMagic::KeyBadge::KeyName(curVal, wantKeyboard);
@@ -605,12 +600,14 @@ namespace {
         if (!picked.empty()) SwitchLanguage(cfg, picked);
 
         // The page font lacks the language's characters: built-in English, never from the language file. The page
-        // uses SKSE Menu Framework's own fonts (the framework took no font by file name in the 2026-12-19 run), so
-        // its glyph language is the fix.
+        // uses SKSE Menu Framework's own fonts: it needs the font file in the framework's folder and its glyph
+        // language on (the game's own Chinese font is Traditional and lacks Simplified characters).
         if (S::Active() && g_pageGlyphsMissing) {
-            const std::string notice =
-                "The settings menu font has no characters for this language. Turn on its glyph language in SKSE Menu "
-                "Framework > Settings (for example \"Chinese\").";
+            const auto& font = S::Active()->font;
+            const std::string notice = std::format(
+                "The settings menu font lacks characters of this language. {}urn on its glyph language in SKSE Menu "
+                "Framework > Settings (for example \"Chinese\"), then restart the game.",
+                font.empty() ? std::string{"T"} : std::format("Put {} in Data/SKSE/Plugins/Fonts/ and t", font));
             ImGuiMCP::PushStyleColor(ImGuiMCP::ImGuiCol_Text, kModifierGoldText);
             ImGuiMCP::TextWrapped("%s", notice.c_str());
             ImGuiMCP::PopStyleColor();
@@ -772,9 +769,8 @@ namespace {
                     // Same meaning as a slot row's D button: the modifier goes with the binding it was set on, so no
                     // normal key is left behind (FR-011).
                     const int code = m.code;
-                    const int start = m.rangeStart;
                     m = {};
-                    if (!IsModifierKey(cfg, wantKeyboard, code)) ClearBindingOfCodeAtSlot(cfg, wantKeyboard, code, start);
+                    if (!IsModifierKey(cfg, wantKeyboard, code)) ClearBindings(cfg, wantKeyboard, code);
                     if (g_rangePicker.active && g_rangePicker.wantKeyboard == wantKeyboard &&
                         g_rangePicker.editIndex == static_cast<int>(i))
                         g_rangePicker = {};
@@ -934,8 +930,6 @@ namespace {
                     break;
                 case PendingConfirm::Kind::MarkModifier:
                     // A modifier is exclusive: its normal bindings in other slots go, then the range is picked.
-                    ClearOtherBindings(cfg, p.wantKeyboard, p.oldCode, p.slot);
-                    dirty = true;
                     MarkModifierAtSlot(cfg, p.wantKeyboard, p.oldCode, p.slot, dirty);
                     break;
                 default:
@@ -943,6 +937,13 @@ namespace {
             }
         }
         g_pendingConfirm = {};
+    }
+
+    // "Magic N". A language file may name one slot ("List_Magic1"); the others use the numbered text ("List_Magic").
+    std::string SlotLabel(std::string_view key, int slot) {
+        const int number = slot + 1;
+        const auto own = IntegratedMagic::Strings::Get(std::format("{}{}", key, number), "");
+        return own.empty() ? FormatLabel(key, "Magic {}", number) : own;
     }
 
     void DrawControlsTab(IntegratedMagic::MagicConfig& cfg, bool& dirty) {
@@ -959,10 +960,7 @@ namespace {
             const auto& icfg = cfg.slotInput[static_cast<std::size_t>(slot)];
             const bool hasKey = SlotHasHotkey(icfg);
 
-            const auto label = std::format(
-                "{}  {}",
-                IntegratedMagic::Strings::Get(std::format("List_Magic{}", slot + 1), std::format("Magic {}", slot + 1)),
-                hasKey ? "*" : "-");
+            const auto label = std::format("{}  {}", SlotLabel("List_Magic", slot), hasKey ? "*" : "-");
 
             // Gold on every slot a modifier gates, wherever the modifier was set.
             const bool isModded = SlotHasModifier(cfg, true, slot) || SlotHasModifier(cfg, false, slot);
@@ -1012,8 +1010,7 @@ namespace {
             DrawDetailPanel(cfg.hudPopupInput, IntegratedMagic::Strings::Get("Detail_HudPopup", "HUD Popup").c_str(),
                             dirty, cfg, false);
         } else if (g_selectedSlot >= 0 && g_selectedSlot < n) {
-            const auto title = IntegratedMagic::Strings::Get(std::format("Detail_Magic{}", g_selectedSlot + 1),
-                                                             std::format("Magic {}", g_selectedSlot + 1));
+            const auto title = SlotLabel("Detail_Magic", g_selectedSlot);
             DrawDetailPanel(cfg.slotInput[static_cast<std::size_t>(g_selectedSlot)], title.c_str(), dirty, cfg);
         }
 
@@ -2421,12 +2418,17 @@ namespace {
                 const char* name = (nm && *nm) ? nm : "?";
                 const auto& img = TextureManager::GetFormIcon(form);
                 ImGuiMCP::PushID(static_cast<int>(form->GetFormID()));
+                // A double-click on the icon or on the name opens the magnifier.
+                const auto magnifyOnDoubleClick = [&] {
+                    if (ImGuiMCP::IsItemHovered() && ImGuiMCP::IsMouseDoubleClicked(ImGuiMCP::ImGuiMouseButton_Left))
+                        OpenMagnify(img.texture, img.u0, img.v0, img.u1, img.v1, name);
+                };
                 DrawIconImage(img, 22.f);
-                if (ImGuiMCP::IsItemHovered() && ImGuiMCP::IsMouseDoubleClicked(ImGuiMCP::ImGuiMouseButton_Left))
-                    OpenMagnify(img.texture, img.u0, img.v0, img.u1, img.v1, name);
+                magnifyOnDoubleClick();
                 ImGuiMCP::SameLine();
                 if (ImGuiMCP::Selectable(name, g_iconSelectedForm == form->GetFormID()))
                     g_iconSelectedForm = form->GetFormID();
+                magnifyOnDoubleClick();
                 ImGuiMCP::PopID();
             }
         }
@@ -3297,29 +3299,36 @@ void __stdcall IntegratedMagic::MENU::DrawSettings() {
     bool pageFontPushed = false;
     {
         const auto* lang = IntegratedMagic::Strings::Active();
+        const auto samples = lang ? IntegratedMagic::Strings::ActiveSampleGlyphs() : std::span<const char32_t>{};
+        const auto lacksGlyphs = [&](ImGuiMCP::ImFont* font) {
+            return std::ranges::any_of(samples, [&](char32_t c) {
+                return !font || c > 0xFFFF ||
+                       !ImGuiMCP::ImFontManger::FindGlyphNoFallback(font, static_cast<ImGuiMCP::ImWchar>(c));
+            });
+        };
+        auto* const menuFont = ImGuiMCP::GetFont();
+        bool missing = lacksGlyphs(menuFont);
         [[maybe_unused]] std::string pushedAs;
-        if (lang && !lang->font.empty()) {
-            auto* ctx = ImGuiMCP::GetCurrentContext();
-            const int before = ctx ? ctx->FontStack.Size : 0;
-            SKSEMenuFramework::PushFont(lang->font);
-            pushedAs = lang->font;
-            if (ctx && ctx->FontStack.Size == before) {
-                const auto stem = std::filesystem::path(lang->font).stem().string();
-                SKSEMenuFramework::PushFont(stem);
-                pushedAs = stem;
+
+        // Pushed only when the menu's own font cannot draw the language, so an accepted push always changes the current
+        // font, and that change is the test (the context's FontStack read through the header did not show it in game).
+        // A refused font costs a warning in the framework's log per call: it is tried again only after a language
+        // switch or a change of the menu's font.
+        static std::uint32_t refusedVersion = 0;
+        static const ImGuiMCP::ImFont* refusedOn = nullptr;
+        const auto version = IntegratedMagic::Strings::Version();
+        const bool refused = refusedOn && refusedOn == menuFont && refusedVersion == version;
+        if (lang && !lang->font.empty() && menuFont && (missing || samples.empty()) && !refused) {
+            for (const auto& name : {lang->font, std::filesystem::path(lang->font).stem().string()}) {
+                SKSEMenuFramework::PushFont(name);
+                if (ImGuiMCP::GetFont() == menuFont) continue;
+                pageFontPushed = true;
+                pushedAs = name;
+                break;
             }
-            pageFontPushed = ctx && ctx->FontStack.Size > before;
-        }
-        bool missing = false;
-        if (lang) {
-            ImGuiMCP::ImFont* font = ImGuiMCP::GetFont();
-            for (const char32_t c : IntegratedMagic::Strings::ActiveSampleGlyphs()) {
-                if (!font || c > 0xFFFF ||
-                    !ImGuiMCP::ImFontManger::FindGlyphNoFallback(font, static_cast<ImGuiMCP::ImWchar>(c))) {
-                    missing = true;
-                    break;
-                }
-            }
+            refusedOn = pageFontPushed ? nullptr : menuFont;
+            refusedVersion = version;
+            if (pageFontPushed) missing = lacksGlyphs(ImGuiMCP::GetFont());
         }
         g_pageGlyphsMissing = missing;
 #ifdef MAGIC_DEBUG_LOGGING

@@ -83,6 +83,7 @@ namespace IntegratedMagic {
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
         _session.ClearDeferredRight();
+        _session.handSwap = {};
         ResetHandMode(Hand::Left);
         ResetHandMode(Hand::Right);
         _aa.Reset();
@@ -159,6 +160,7 @@ namespace IntegratedMagic {
         plan.skipEquipAnimReturn = Config::MagicConfigAdapter::Get().SkipEquipAnimationOnReturn();
         plan.inventoryIndex = BuildInventoryIndex(player);
         plan.prevExtraEquipped = _restore.prevExtraEquipped;
+        DropUnownedHands(plan.inventoryIndex, snap.rightObj, snap.leftObj);
 
         auto* rightSnapSpell = snap.rightObj.base ? nullptr : AsSpell(snap.rightSpell);
         auto* leftSnapSpell = snap.leftObj.base ? nullptr : AsSpell(snap.leftSpell);
@@ -211,6 +213,25 @@ namespace IntegratedMagic {
         }
 
         return plan;
+    }
+
+    std::optional<OwedHandGear> MagicState::GearOwed() const {
+        const auto& snap = _restore.snapshot;
+        const bool pending =
+            _restore.pendingRestore || _restore.pendingRestoreAfterSheathe || _restore.pendingPowerRestore;
+        if (!snap.valid || !(_session.active || pending) || !(_restore.dirtyRight || _restore.dirtyLeft))
+            return std::nullopt;
+
+        const auto idOf = [](const ObjSnapshot& obj, const RE::MagicItem* spell) -> std::uint32_t {
+            return obj.base ? obj.formID : (spell ? spell->GetFormID() : 0u);
+        };
+        OwedHandGear gear{};
+        gear.left = _restore.dirtyLeft;
+        // As in BuildRestoreSnapshotPlan: a left-only slot also gives a right item back.
+        gear.right = _restore.dirtyRight || snap.rightObj.base != nullptr;
+        if (gear.right) gear.rightID = idOf(snap.rightObj, snap.rightSpell);
+        if (gear.left) gear.leftID = idOf(snap.leftObj, snap.leftSpell);
+        return gear;
     }
 
     void MagicState::FinalizeRestoreSnapshotPlan(bool resetShout) {
@@ -286,6 +307,8 @@ namespace IntegratedMagic {
         auto* pc = GetPlayer();
         if (!pc) return true;
         if (PlayerIsKnockedOrStaggered(pc) && (!_left.pressActive && !_right.pressActive)) return true;
+        // The hands are changing on purpose, and are still down when the slot was activated sheathed.
+        if (_session.handSwap.waiting) return false;
 #ifdef MAGIC_DEBUG_LOGGING
         const auto ws = pc->AsActorState()->GetWeaponState();
 #endif
@@ -393,7 +416,8 @@ namespace IntegratedMagic {
             return result;
         }
 
-        if (_session.wasHandsDown && !player->IsInCombat()) {
+        // While the hands settle after a two-handed weapon, a sheathed slot has not drawn yet: nothing to sheathe.
+        if (_session.wasHandsDown && !_session.handSwap.waiting && !player->IsInCombat()) {
             MagicAction::ApplySkipEquipAnimReturn(player,
                                                   Config::MagicConfigAdapter::Get().SkipEquipAnimationOnReturn());
             player->DrawWeaponMagicHands(false);
@@ -437,6 +461,7 @@ namespace IntegratedMagic {
         _session.isDualCasting = false;
         _session.pairedHands = false;
         _session.ClearDeferredRight();
+        _session.handSwap = {};
         _session.modeSpellLeft = nullptr;
         _session.modeSpellRight = nullptr;
         ResetHandMode(Hand::Left);

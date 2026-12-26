@@ -6,6 +6,7 @@
 #include <cmath>
 #include <format>
 #include <string>
+#include <utility>
 
 #include "Adapters/Inbound/Observation.h"
 #include "Adapters/Outbound/AttackDelivery.h"
@@ -46,8 +47,33 @@ namespace Application {
             }
         }
 
+        // Gear owed by a slot that was active when the loaded save was made; applied on the first frame in the game.
+        std::optional<IntegratedMagic::OwedHandGear>& GearAfterLoad() {
+            static std::optional<IntegratedMagic::OwedHandGear> gear;
+            return gear;
+        }
+
         [[maybe_unused]] const char* HandTag(IntegratedMagic::Hand h) {
             return h == IntegratedMagic::Hand::Left ? "L" : "R";
+        }
+
+        // Debug: one line whenever the hands, the game's equip queue or the one-hand items it remembers change.
+        void TraceHands() {
+#ifdef MAGIC_DEBUG_LOGGING
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!player || !player->Is3DLoaded()) return;
+            const auto idOf = [](const RE::TESForm* form) { return form ? form->GetFormID() : RE::FormID{0}; };
+            const auto& remembered = player->GetInfoRuntimeData().lastOneHandItems;
+            const std::array<RE::FormID, 5> now = {
+                idOf(player->GetEquippedObject(true)), idOf(player->GetEquippedObject(false)), idOf(remembered[0]),
+                idOf(remembered[1]), IntegratedMagic::HasQueuedEquips(player) ? 1u : 0u};
+            static std::array<RE::FormID, 5> last{};
+            if (now == last) return;
+            last = now;
+            MAGIC_DEBUG_LOG("[Hands] f={} L={:#010x} R={:#010x} remembered=[{:#010x}, {:#010x}] queued={} ws={}",
+                            IntegratedMagic::Observe::FrameClock::Frame(), now[0], now[1], now[2], now[3], now[4],
+                            static_cast<int>(std::to_underlying(player->AsActorState()->GetWeaponState())));
+#endif
         }
 
         // Separate shout cooldowns (spec 013, data-model section 4): what the plugin last left in the game's single
@@ -112,6 +138,8 @@ namespace Application {
         // Spec 022 (research R9): a queued preset applies here, after its forced exit and restore; auto-switch samples
         // the stance. Before the slot events, so a slot pressed this frame reads the new setup.
         PresetController::Get().OnFrame(dt);
+        // The first frame in the loaded game, once the loading screen is gone.
+        if (!inputBlocked) RestoreGearAfterLoad();
         DispatchSlotEvents();
 
         if (!inputBlocked) {
@@ -151,6 +179,8 @@ namespace Application {
             }
 
             const auto autoResult = IntegratedMagic::MagicState::Get().PumpAutomatic(dt);
+
+            if (autoResult.equipSlot) ExecuteSlotEquip(*autoResult.equipSlot);
 
             // Spec 019: the hands are drawn; equip the deferred right spell without its equip animation, then press
             // the hands OnEquipComplete returns, in the same frame (Constitution IV).
@@ -217,6 +247,8 @@ namespace Application {
         // equip) are recorded by the release build too.
         UpdateObservationFilter();
 
+        TraceHands();
+
         // Separate shout cooldowns (spec 013, R4): last, also in menus, before this frame's events reach the game.
         WriteVoiceTimer(std::nullopt);
     }
@@ -228,6 +260,59 @@ namespace Application {
             state.IsActive() && (state.IsHandPluginCast(Hand::Left) || state.IsHandPluginCast(Hand::Right));
         IntegratedMagic::Observe::ObservationQueue::SetAcceptingPlayerObservations(
             pluginCast || IntegratedMagic::AttackDelivery::HasCommandsWaitingForAction());
+    }
+
+    void SpellSystemController::ExecuteSlotEquip(const IntegratedMagic::SlotEquipPlan& plan) const {
+        auto& state = IntegratedMagic::MagicState::Get();
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) return;
+
+        // Spec 019: first, before the draw and the equips.
+        if (plan.clearRightSpell) {
+            MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: right spell {:#010x} cleared for the cast",
+                            plan.clearRightSpell->GetFormID());
+            IntegratedMagic::MagicAction::ClearHandSpell(player, plan.clearRightSpell,
+                                                         IntegratedMagic::Hand::Right);
+            MAGIC_DEBUG_LOG("[SpellSystem] Clear hands (after): {}", IntegratedMagic::DescribeHandsForLog(player));
+        }
+
+        if (plan.needsSkipEquipVars) {
+            IntegratedMagic::MagicAction::ResetSkipEquipToken();
+            IntegratedMagic::MagicAction::SetSkipEquipVars(player, true);
+            if (plan.raiseHands) {
+                MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: DrawWeaponMagicHands(true) (raiseHands)");
+                player->DrawWeaponMagicHands(true);
+            }
+        }
+
+        // Spec 019: hands drawn, two-spell slot: the full equip animation raises both arms (the instant one
+        // leaves the left arm down), so the instant-equip variable is turned off before the equips.
+        if (plan.fullEquipAnim) {
+            MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: InstantEquipAnim off (full equip animation)");
+            IntegratedMagic::MagicAction::SetSkipEquipVars(player, false);
+        }
+
+        for (const auto& intent : plan.spellsToEquip) {
+            IntegratedMagic::MagicAction::EquipSpellInHand(player, intent.spell, intent.hand, plan.skipAnim);
+        }
+
+        // Spec 019: a two-spell slot draws with its left spell only; the right spell follows once drawn.
+        if (plan.raiseHandsAfterEquip) {
+            MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: DrawWeaponMagicHands(true) after the left equip");
+            player->DrawWeaponMagicHands(true);
+        }
+
+        const auto eqResult = state.OnEquipComplete();
+        MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: OnEquipComplete → dispatchL={} dispatchR={}",
+                        eqResult.dispatchLeft, eqResult.dispatchRight);
+        if (eqResult.dispatchLeft) {
+            MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: → DispatchAttack Left 1.0 (equip)");
+            DispatchAttackPress(IntegratedMagic::Hand::Left, Origin::Start);
+        }
+        if (eqResult.dispatchRight) {
+            MAGIC_DEBUG_LOG("[SpellSystem] ExecuteSlotEquip: → DispatchAttack Right 1.0 (equip)");
+            DispatchAttackPress(IntegratedMagic::Hand::Right, Origin::Start);
+        }
     }
 
     void SpellSystemController::DispatchSlotEvents() const {
@@ -247,39 +332,13 @@ namespace Application {
 
             if (action.finalizeAfterController) state.FinalizeRestoreSnapshotPlan(action.resetShoutAfterController);
 
-            // Spec 019: first, before the draw and the equips.
-            if (action.clearRightSpell) {
-                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: right spell {:#010x} cleared for the cast",
-                                action.clearRightSpell->GetFormID());
-                IntegratedMagic::MagicAction::ClearHandSpell(player, action.clearRightSpell,
-                                                             IntegratedMagic::Hand::Right);
-                MAGIC_DEBUG_LOG("[SpellSystem] Clear hands (after): {}", IntegratedMagic::DescribeHandsForLog(player));
-            }
-
-            if (action.needsSkipEquipVars) {
-                IntegratedMagic::MagicAction::ResetSkipEquipToken();
-                IntegratedMagic::MagicAction::SetSkipEquipVars(player, true);
-                if (action.raiseHands) {
-                    MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: DrawWeaponMagicHands(true) (raiseHands)");
-                    player->DrawWeaponMagicHands(true);
-                }
-            }
-
-            // Spec 019: hands drawn, two-spell slot: the full equip animation raises both arms (the instant one
-            // leaves the left arm down), so the instant-equip variable is turned off before the equips.
-            if (action.fullEquipAnim) {
-                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: InstantEquipAnim off (full equip animation)");
-                IntegratedMagic::MagicAction::SetSkipEquipVars(player, false);
-            }
-
-            for (auto& intent : action.spellsToEquip) {
-                IntegratedMagic::MagicAction::EquipSpellInHand(player, intent.spell, intent.hand, action.skipAnim);
-            }
-
-            // Spec 019: a two-spell slot draws with its left spell only; the right spell follows once drawn.
-            if (action.raiseHandsAfterEquip) {
-                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: DrawWeaponMagicHands(true) after the left equip");
-                player->DrawWeaponMagicHands(true);
+            // The slot's spells follow once the hands are settled (PumpAutomaticResult::equipSlot).
+            if (action.removeTwoHanded) {
+                IntegratedMagic::MagicAction::UnequipTwoHanded(
+                    player, action.removeTwoHanded,
+                    IntegratedMagic::Config::MagicConfigAdapter::Get().SkipEquipAnimation());
+                MAGIC_DEBUG_LOG("[SpellSystem] Two-handed weapon out (after): {}",
+                                IntegratedMagic::DescribeHandsForLog(player));
             }
 
             if (action.shoutToEquip) {
@@ -290,19 +349,7 @@ namespace Application {
 
             if (action.startShoutDispatch) IntegratedMagic::detail::DispatchShout(1.0f, 0.0f);
 
-            if (!action.spellsToEquip.empty()) {
-                const auto eqResult = state.OnEquipComplete();
-                MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: OnEquipComplete → dispatchL={} dispatchR={}",
-                                eqResult.dispatchLeft, eqResult.dispatchRight);
-                if (eqResult.dispatchLeft) {
-                    MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: → DispatchAttack Left 1.0 (equip)");
-                    DispatchAttackPress(IntegratedMagic::Hand::Left, Origin::Start);
-                }
-                if (eqResult.dispatchRight) {
-                    MAGIC_DEBUG_LOG("[SpellSystem] DispatchSlotEvents: → DispatchAttack Right 1.0 (equip)");
-                    DispatchAttackPress(IntegratedMagic::Hand::Right, Origin::Start);
-                }
-            }
+            if (!action.equip.spellsToEquip.empty()) ExecuteSlotEquip(action.equip);
 
             if (action.leftAttack)
                 IntegratedMagic::detail::DispatchAttack(IntegratedMagic::Hand::Left, 0.0f, action.leftAttack->heldSecs,
@@ -415,10 +462,7 @@ namespace Application {
     }
 
     void SpellSystemController::NotifyLoadGame() const {
-        auto& state = IntegratedMagic::MagicState::Get();
-        // Drop the stream watches first, so the exit below cannot start a cooldown that outlives the load (spec 012).
-        state.DropCooldownStreams();
-        HandleForceExitResult(state.ForceExit());
+        DropSession();
         // Spec 020 (research R6): the old game's queued presses never reach the new one; releases and owed releases
         // stay, so nothing is left held.
         IntegratedMagic::detail::DropQueuedAttacks();
@@ -441,13 +485,68 @@ namespace Application {
         static constexpr std::array kInterruptMenus = {
             "ContainerMenu"sv, "InventoryMenu"sv, "MagicMenu"sv, "MapMenu"sv, "Journal Menu"sv, "Dialogue Menu"sv,
         };
+        auto& state = IntegratedMagic::MagicState::Get();
+        // Quit to the main menu: that game is over, so nothing goes back to its hands.
+        if (menuName == "Main Menu"sv) {
+            if (state.IsActive()) DropSession();
+            return;
+        }
         for (auto m : kInterruptMenus) {
             if (menuName == m) {
-                auto& state = IntegratedMagic::MagicState::Get();
+                if (state.StaysActiveInMenus()) {
+                    MAGIC_DEBUG_LOG("[SpellSystem] NotifyMenuOpen: '{}' opened, bound weapon in hand -> slot={} kept",
+                                    menuName, state.ActiveSlot());
+                    break;
+                }
                 HandleForceExitResult(state.ForceExit());
                 break;
             }
         }
+    }
+
+    void SpellSystemController::DropSession() const {
+        auto& state = IntegratedMagic::MagicState::Get();
+        // Drop the stream watches first, so the exit below cannot start a cooldown that outlives the game (spec 012).
+        state.DropCooldownStreams();
+        // No restore: the snapshot belongs to the game that ended, not to the one being loaded or started.
+        HandleForceExitResult(state.ForceExitNoRestore());
+        state.FinalizeRestoreSnapshotPlan(true);
+    }
+
+    void SpellSystemController::QueueGearAfterLoad(std::optional<IntegratedMagic::OwedHandGear> gear) const {
+        GearAfterLoad() = gear;
+    }
+
+    void SpellSystemController::RestoreGearAfterLoad() const {
+        const auto gear = std::exchange(GearAfterLoad(), std::nullopt);
+        if (!gear) return;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) return;
+        MAGIC_DEBUG_LOG("[SaveLoad] gear owed by a slot active at the save: R={}:{:#010x} L={}:{:#010x} -> restored",
+                        gear->right, gear->rightID, gear->left, gear->leftID);
+
+        IntegratedMagic::RestoreSnapshotPlan plan{};
+        plan.valid = true;
+        plan.applySkipEquipAnimReturn = true;
+        plan.skipEquipAnimReturn = IntegratedMagic::Config::MagicConfigAdapter::Get().SkipEquipAnimationOnReturn();
+        plan.inventoryIndex = IntegratedMagic::BuildInventoryIndex(player);
+
+        const auto fill = [](std::uint32_t id, IntegratedMagic::ObjSnapshot& obj, RE::SpellItem*& spell) {
+            auto* form = id ? RE::TESForm::LookupByID(id) : nullptr;
+            if (!form) return;
+            spell = form->As<RE::SpellItem>();
+            if (spell) return;
+            obj.base = form->As<RE::TESBoundObject>();
+            obj.formID = id;
+        };
+        plan.restoreRightHand = gear->right;
+        plan.restoreLeftHand = gear->left;
+        fill(gear->rightID, plan.rightObj, plan.equipRightSpell);
+        fill(gear->leftID, plan.leftObj, plan.equipLeftSpell);
+        IntegratedMagic::DropUnownedHands(plan.inventoryIndex, plan.rightObj, plan.leftObj);
+        plan.clearRightHand = gear->right && !plan.rightObj.base && !plan.equipRightSpell;
+        plan.clearLeftHand = gear->left && !plan.leftObj.base && !plan.equipLeftSpell;
+        ExecuteRestoreSnapshotPlan(plan);
     }
 
     void SpellSystemController::OnConfigChanged() const { InputController::Get().OnConfigChanged(); }

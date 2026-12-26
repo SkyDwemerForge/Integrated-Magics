@@ -294,9 +294,34 @@ namespace IntegratedMagic {
             return out;
         }
 
+        using OwedGearMap = std::unordered_map<std::string, OwedHandGear, TransparentSaveKeyHash, std::equal_to<>>;
+
+        // One key per hand to restore; an empty text is a hand that was empty.
+        nlohmann::json OwedGearToJson(const OwedHandGear& gear) {
+            nlohmann::json j = nlohmann::json::object();
+            if (gear.right) j["right"] = RuntimeIDToDiskRef(gear.rightID);
+            if (gear.left) j["left"] = RuntimeIDToDiskRef(gear.leftID);
+            return j;
+        }
+
+        std::optional<OwedHandGear> OwedGearFromJson(const nlohmann::json& j) {
+            if (!j.is_object()) return std::nullopt;
+            OwedHandGear gear{};
+            // A form that no longer resolves leaves its hand as the save has it.
+            const auto read = [&](const char* key, bool& has, std::uint32_t& id) {
+                const auto it = j.find(key);
+                if (it == j.end() || !it->is_string()) return;
+                id = ParseFormRefToRuntimeID(*it);
+                has = id != 0u || it->get_ref<const std::string&>().empty();
+            };
+            read("right", gear.right, gear.rightID);
+            read("left", gear.left, gear.leftID);
+            return gear.right || gear.left ? std::optional{gear} : std::nullopt;
+        }
+
         nlohmann::json BuildJsonV4_NoLock(
             const std::unordered_map<std::string, SaveSpellSlots, TransparentSaveKeyHash, std::equal_to<>>& bySave,
-            const AutoSwitchMap& autoSwitchBySave) {
+            const AutoSwitchMap& autoSwitchBySave, const OwedGearMap& owedGearBySave) {
             nlohmann::json j;
 
             j["version"] = 4;
@@ -315,16 +340,19 @@ namespace IntegratedMagic {
             }
 
             // A save with auto-switch settings and no slots still gets an entry (empty slot arrays).
-            for (auto const& [key, bindings] : autoSwitchBySave) {
-                if (bindings.empty()) continue;
+            const auto entryOf = [&saves](const std::string& key) -> nlohmann::json& {
                 auto& obj = saves[key];
                 if (!obj.is_object()) {
                     obj = {{"left", nlohmann::json::array()},
                            {"right", nlohmann::json::array()},
                            {"shout", nlohmann::json::array()}};
                 }
-                obj["autoSwitch"] = AutoSwitchToJson(bindings);
+                return obj;
+            };
+            for (auto const& [key, bindings] : autoSwitchBySave) {
+                if (!bindings.empty()) entryOf(key)["autoSwitch"] = AutoSwitchToJson(bindings);
             }
+            for (auto const& [key, gear] : owedGearBySave) entryOf(key)["owedGear"] = OwedGearToJson(gear);
 
             j["saves"] = std::move(saves);
             return j;
@@ -363,6 +391,7 @@ namespace IntegratedMagic {
 
         _bySave.clear();
         _autoSwitchBySave.clear();
+        _owedGearBySave.clear();
 
         const auto path = JsonPath();
 
@@ -401,6 +430,9 @@ namespace IntegratedMagic {
                         if (auto bindings = AutoSwitchFromJson(*as); !bindings.empty())
                             _autoSwitchBySave.insert_or_assign(key, std::move(bindings));
                     }
+                    if (const auto og = v.find("owedGear"); og != v.end()) {
+                        if (const auto gear = OwedGearFromJson(*og)) _owedGearBySave.insert_or_assign(key, *gear);
+                    }
                     slots = ParseObjectToLR(v);
 
                     if (slots.Size() == 0) {
@@ -435,7 +467,7 @@ namespace IntegratedMagic {
 
         if (migratedAny) {
             try {
-                const auto outJson = BuildJsonV4_NoLock(_bySave, _autoSwitchBySave);
+                const auto outJson = BuildJsonV4_NoLock(_bySave, _autoSwitchBySave, _owedGearBySave);
                 WriteJsonToDisk(path, outJson);
                 MAGIC_DEBUG_LOG("[SaveSpellDB] LoadFromDisk: migrated file written as v4");
             } catch (const std::exception& e) {
@@ -451,7 +483,7 @@ namespace IntegratedMagic {
 
         MAGIC_DEBUG_LOG("[SaveSpellDB] SaveToDisk: path='{}' entries={}", path.string(), _bySave.size());
 
-        const auto j = BuildJsonV4_NoLock(_bySave, _autoSwitchBySave);
+        const auto j = BuildJsonV4_NoLock(_bySave, _autoSwitchBySave, _owedGearBySave);
         WriteJsonToDisk(path, j);
 
         MAGIC_DEBUG_LOG("[SaveSpellDB] SaveToDisk: done");
@@ -502,6 +534,22 @@ namespace IntegratedMagic {
         if (const auto it = _bySave.find(normalizedKey); it != _bySave.end()) _bySave.erase(it);
         if (const auto it = _autoSwitchBySave.find(normalizedKey); it != _autoSwitchBySave.end())
             _autoSwitchBySave.erase(it);
+        if (const auto it = _owedGearBySave.find(normalizedKey); it != _owedGearBySave.end()) _owedGearBySave.erase(it);
+    }
+
+    void SaveSpellDB::SetOwedGear(std::string_view saveKey, std::optional<OwedHandGear> gear) {
+        std::scoped_lock lk(_mtx);
+        auto key = NormalizeKeyCopy(saveKey);
+        if (gear)
+            _owedGearBySave.insert_or_assign(std::move(key), *gear);
+        else
+            _owedGearBySave.erase(key);
+    }
+
+    std::optional<OwedHandGear> SaveSpellDB::TryGetOwedGear(std::string_view saveKey) const {
+        std::scoped_lock lk(_mtx);
+        const auto it = _owedGearBySave.find(NormalizeKeyCopy(saveKey));
+        return it == _owedGearBySave.end() ? std::nullopt : std::optional{it->second};
     }
 
     void SaveSpellDB::SetAutoSwitch(std::string_view saveKey, std::vector<AutoSwitchBinding> bindings) {

@@ -19,6 +19,8 @@ Shipped: `en.json` (English), `pt.json` (Português), `zh.json` (简体中文).
    - every `##something` at the end of a value exactly (it is an ID, not text);
    - key names shown as key names (`Shift`, `LT`, `RT`, `M4`).
    A line break is `\n`. A key you leave out shows in English.
+   `List_Magic` and `Detail_Magic` name every slot by its number; to name one slot, add its own key
+   (`"List_Magic3": "Healing"`).
 5. Check it: `python tools/strings_to_language_json.py --check en.json de.json` (from the mod's source repository) lists
    missing keys and any `{}` or `##` mismatch.
 
@@ -26,23 +28,26 @@ A broken file is skipped (the log says why) and never stops the others from load
 
 ## Fonts
 
-All of the mod's fonts live in `Data/SKSE/Plugins/IntegratedMagics/resources/fonts/`. A language's `"font"` is looked
-up there first, then in `Data/SKSE/Plugins/Fonts/`.
+The HUD looks for a language's `"font"` in `Data/SKSE/Plugins/IntegratedMagics/resources/fonts/` first, then in
+`Data/SKSE/Plugins/Fonts/`. SKSE Menu Framework, which draws the settings page, reads only `Data/SKSE/Plugins/Fonts/`: a
+font that the settings page needs too goes there, and one copy is enough for both.
 
 The HUD keeps its own font (`styles.ini` `[Font] Path`, FuturaStd-Book by default) for every character it has, Latin
 letters and digits included. The language's font only adds the characters the HUD font lacks (for Chinese, the Chinese
 characters). If the language's font is not found, the HUD uses `[Font] Path` alone.
 
-The HUD and popup build their characters from the language's own text, so no `[Font] Range*` option is needed.
+The HUD and popup build their characters from the language's own text and from the names of the game's spells, powers
+and shouts, so no `[Font] Range*` option is needed.
 
 ### Chinese (简体中文)
 
 `zh.json` uses `NotoSansSC-Regular.ttf`, which the mod does not ship. Get it from Google Fonts (Noto Sans SC, SIL Open
-Font License 1.1) and put it in `Data/SKSE/Plugins/IntegratedMagics/resources/fonts/`.
+Font License 1.1) and put it in `Data/SKSE/Plugins/Fonts/`.
 
-The settings page is drawn by SKSE Menu Framework with its own fonts. For Chinese there, also turn on the Chinese glyph
-language in **SKSE Menu Framework > Settings** (`EnableChinese = true` in `SKSEMenuFramework.ini`). Until then the
-General tab shows a notice under the language option.
+The settings page also needs the Chinese glyph language, in **SKSE Menu Framework > Settings** (`EnableChinese = true` in
+`SKSEMenuFramework.ini`). Without the font file, the framework falls back to the game's own Chinese font, which is
+Traditional: Simplified characters it lacks show as "?". While characters are missing, the General tab shows a notice
+under the language option.
 
 ## Converting an old strings file
 

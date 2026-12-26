@@ -6,6 +6,8 @@
 #include "Adapters/Outbound/AttackDelivery.h"
 #include "PCH.h"
 #include "Shared/Hand.h"
+#include "Shared/OwedHandGear.h"
+#include "Shared/SlotEquipPlan.h"
 #include "Shared/StateExitResult.h"
 
 namespace Application {
@@ -66,10 +68,18 @@ namespace Application {
         void ClearShoutCooldowns(ShoutSyncReason reason) const;
         // Ends the active session through the forced exit, gear restored (spec 022: a preset import waits for it).
         void ForceExitSession() const;
+        // Ends the session with nothing given back: the game it belongs to is over (load, new game, main menu).
+        void DropSession() const;
+        // A loaded save was made while a slot was active: its gear goes back on the first frame in the game. nullopt
+        // drops what an earlier load queued.
+        void QueueGearAfterLoad(std::optional<IntegratedMagic::OwedHandGear> gear) const;
 
     private:
         SpellSystemController() = default;
         void DispatchSlotEvents() const;
+        // Puts a slot's spells in the hands, then presses the hands OnEquipComplete returns.
+        void ExecuteSlotEquip(const IntegratedMagic::SlotEquipPlan& plan) const;
+        void RestoreGearAfterLoad() const;
         void HandleExitAllResult(IntegratedMagic::StateExitResult result) const;
         void ExecuteRestoreSnapshotPlan(const IntegratedMagic::RestoreSnapshotPlan& plan) const;
         void HandleForceExitResult(IntegratedMagic::StateExitResult result) const;

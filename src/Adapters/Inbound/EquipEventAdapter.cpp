@@ -9,6 +9,7 @@
 #include "Application/SpellSystemController.h"
 #include "PCH.h"
 #include "Shared/Hand.h"
+#include "Shared/HandDiagnostics.h"
 
 namespace IntegratedMagic::EquipSink {
 
@@ -51,6 +52,12 @@ namespace IntegratedMagic::EquipSink {
                 const auto formID = a_event->baseObject;
                 auto* form = RE::TESForm::LookupByID(formID);
                 if (!form) return kContinue;
+
+                MAGIC_DEBUG_LOG("[EquipSink] {} {:#010x} ({}) slot={} setup={}",
+                                a_event->equipped ? "equipped" : "unequipped", formID,
+                                IntegratedMagic::DescribeItemKind(form),
+                                Application::SpellSystemController::Get().ActiveSlot(),
+                                Application::SpellSystemController::Get().IsInSlotSetup() ? 1 : 0);
 
                 if (!a_event->equipped) {
                     auto const& ctrl = Application::SpellSystemController::Get();

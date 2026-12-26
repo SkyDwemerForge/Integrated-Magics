@@ -6,6 +6,7 @@
 #include "Shared/DispatchIntents.h"
 #include "Shared/Hand.h"
 #include "Shared/RestoreSnapshotPlan.h"
+#include "Shared/SlotEquipPlan.h"
 #include "Shared/StateExitResult.h"
 
 namespace IntegratedMagic {
@@ -79,6 +80,10 @@ namespace IntegratedMagic {
         // Spec 019: the hands are drawn; the controller equips this right spell (skip equip animation), then runs
         // OnEquipComplete and presses the hands it returns, together.
         RE::SpellItem* equipDeferredRight{nullptr};
+
+        // The hands are settled after a two-handed weapon left them: the controller equips these spells, runs
+        // OnEquipComplete and presses the hands it returns.
+        std::optional<SlotEquipPlan> equipSlot;
     };
 
     // Spec 020 (data-model §6): a retry releases the hand now (origin Restart); its press goes on the next frame.

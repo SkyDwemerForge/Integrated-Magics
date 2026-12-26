@@ -9,8 +9,10 @@
 #include "PCH.h"
 #include "Shared/CastSignals.h"
 #include "Shared/Hand.h"
+#include "Shared/OwedHandGear.h"
 #include "Shared/PumpResults.h"
 #include "Shared/RestoreSnapshotPlan.h"
+#include "Shared/SlotEquipPlan.h"
 #include "Shared/SlotPressAction.h"
 #include "Shared/SpellSettings.h"
 #include "Shared/SpellType.h"
@@ -89,6 +91,25 @@ namespace IntegratedMagic {
         AutoCastPhase autoCastPhase{AutoCastPhase::Idle};
     };
 
+    // A slot activated with a two-handed weapon in the hands. About 0.1 s after such a weapon leaves, the game empties
+    // both hands (or gives back what they held before it), which took the slot's spells away. So the weapon leaves
+    // first, and the spells are equipped once the hands stay the same for a while; if they still vanish before the
+    // cast starts, they are equipped again, at most kMaxHandSwapRepairs times.
+    struct HandSwap {
+        bool active{false};     // this activation took a two-handed weapon out: its start is watched
+        bool waiting{false};    // the hands are settling; nothing is equipped or pressed
+        bool reequip{false};    // the wait follows a loss: only the missing spells are equipped
+        bool sheathed{false};   // activated with the hands down (SlotEquipPlan::needsSkipEquipVars)
+        bool queued{false};     // HasQueuedEquips at the last look
+        RE::FormID left{0};     // the hands at the last look
+        RE::FormID right{0};
+        float waitSecs{0.f};
+        float stableSecs{0.f};
+        int stableFrames{0};
+        float watchSecs{0.f};   // time since the last equip
+        int repairs{0};
+    };
+
     struct SessionState {
         bool active{false};
         int activeSlot{-1};
@@ -110,6 +131,8 @@ namespace IntegratedMagic {
         // here until the hands are drawn, then is equipped (skip equip animation) and both hands are pressed together.
         RE::SpellItem* deferredRightSpell{nullptr};
         float deferredRightWaitSecs{0.f};
+
+        HandSwap handSwap{};
 
         void ClearDeferredRight() {
             deferredRightSpell = nullptr;
@@ -215,11 +238,17 @@ namespace IntegratedMagic {
                                                      bool heldByGame, bool equipOrDraw, bool gameEquip);
         const HandMode& LeftMode() const noexcept { return _left; }
         const HandMode& RightMode() const noexcept { return _right; }
-        bool IsInSlotSetup() const noexcept { return _inSlotSetup; }
+        // Also while the game may still change the hands after a two-handed weapon left them: what it equips then is
+        // not the player's choice.
+        bool IsInSlotSetup() const { return _inSlotSetup || IsHandSwapWatched(); }
         [[nodiscard]] bool IsShoutActive() const noexcept { return _shout.modeShoutID != 0; }
         void ScheduleSpellFireFinalize(Hand hand);
         void FinalizeRestoreSnapshotPlan(bool resetShout = false);
         void ResetShoutState() { _shout.Reset(); }
+        // What the hands held before the slot and still have to get back; nothing when no restore is owed.
+        [[nodiscard]] std::optional<OwedHandGear> GearOwed() const;
+        // The slot's bound weapon is summoned and no hand is still casting: a menu does not end the session.
+        [[nodiscard]] bool StaysActiveInMenus() const;
         void OnCasterStartCast(Hand hand, const RE::MagicItem* spell, RE::MagicSystem::CastingType type);
         [[nodiscard]] CastInterruptResult OnCasterInterrupt(Hand hand, const RE::MagicItem* spell, bool depleteEnergy);
 
@@ -282,6 +311,8 @@ namespace IntegratedMagic {
             _session.active = false;
             _session.activeSlot = -1;
             _session.ClearDeferredRight();
+            _session.handSwap = {};
+            _inSlotSetup = false;
         }
 
         static RE::PlayerCharacter* GetPlayer() { return RE::PlayerCharacter::GetSingleton(); }
@@ -319,6 +350,19 @@ namespace IntegratedMagic {
         DisableHandResult DisableHand(Hand hand);
 
         bool PrepareSlotEntry(int slot, SlotEntry& out);
+        // The equips of the session's spells for what the hands hold now. May defer the right spell (spec 019).
+        [[nodiscard]] SlotEquipPlan PlanSlotEquip(bool handsDown, bool freshSession, RE::MagicItem* handRight,
+                                                  RE::MagicItem* handLeft);
+        void StartHandSwapWait(bool reequip);
+        // One frame of the wait; fills result.equipSlot when the hands are settled.
+        void PumpHandSwapWait(float dt, PumpAutomaticResult& result);
+        // The start of a slot activated with a two-handed weapon is not over: its spells may still vanish.
+        [[nodiscard]] bool IsHandSwapWatched() const;
+        // A slot spell vanished before its cast started: releases the hands and waits again. False when the repairs
+        // are used up.
+        [[nodiscard]] bool RepairHandSwap(PumpAutomaticResult& result);
+        // The hand holds its session spell, or the weapon that spell summoned. True for a hand without a spell.
+        [[nodiscard]] bool HandHoldsSlotSpell(Hand hand) const;
         void EnterHand(Hand hand, const SpellSettings& ss, bool skipAnim);
         void TogglePressHand(Hand hand, const SpellSettings& ss);
         float FinishHand(Hand hand);
@@ -378,6 +422,14 @@ namespace IntegratedMagic {
         static constexpr float kMaxShoutStartSecs = 1.5f;
         // Spec 019: the longest wait for the left-hand draw before the deferred right spell is equipped anyway.
         static constexpr float kMaxDeferredRightEquipSecs = 1.5f;
+        // Settled hands after a two-handed weapon left them: unchanged for this long and this many frames. The game's
+        // late change came 3 frames (0.1 s) after the weapon left.
+        static constexpr float kHandSwapStableSecs = 0.15f;
+        static constexpr int kHandSwapStableFrames = 5;
+        static constexpr float kMaxHandSwapWaitSecs = 0.8f;
+        // How long the spells of a hand the plugin does not cast are watched after the equip.
+        static constexpr float kHandSwapWatchSecs = 1.0f;
+        static constexpr int kMaxHandSwapRepairs = 2;
         // Safety limits of a start (spec 020, research R12; replace the spec 005 retry bound and the spec 007 equip
         // pause). Quiet time: no signal, the game not holding the player, no equip or draw animation, not Paused.
         static constexpr float kMaxCastStartSecs = 1.0f;
